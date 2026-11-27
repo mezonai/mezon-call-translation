@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { getRooms } from '../services/api';
+import { getRooms, getRoomStatisticsById } from '../services/api';
 import { formatDate, formatCallDuration } from '../utils/datetime';
 import { getStatusBadge, getSummaryBadge } from '../utils/display';
 import { ROOM_STATUS_FILTER_OPTIONS } from '../constants/roomStatus';
@@ -22,6 +22,26 @@ const selectClass =
 
 const SKELETON_ROWS = 10;
 
+/** Unique participants of a room, excluding egress bots (EG_...), same rule as the room summary. */
+const countParticipants = (participants) => {
+  if (!Array.isArray(participants)) return 0;
+
+  const identities = participants
+    .map((p) => p?.participant_identity)
+    .filter((identity) => identity && !String(identity).startsWith('EG_'));
+
+  return new Set(identities).size;
+};
+
+const formatCount = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+/** `undefined` means still loading, `null` means the count could not be fetched. */
+const formatTrackCount = (count) => {
+  if (count === undefined) return '… tracks';
+  if (count === null) return '— tracks';
+  return formatCount(count, 'track');
+};
+
 function TableSkeleton() {
   return (
     <tbody className="bg-white divide-y divide-gray-200">
@@ -35,6 +55,9 @@ function TableSkeleton() {
           </td>
           <td className="px-6 py-4 whitespace-nowrap">
             <div className="h-5 bg-gray-200 rounded-full w-20" />
+          </td>
+          <td className="px-6 py-4 whitespace-nowrap">
+            <div className="h-4 bg-gray-200 rounded w-40" />
           </td>
           <td className="px-6 py-4 whitespace-nowrap">
             <div className="h-4 bg-gray-200 rounded w-28" />
@@ -63,6 +86,7 @@ const RoomList = () => {
   const [error, setError] = useState(null);
   const [currentPage, setCurrentPage] = useState(() => pageFromUrl);
   const [totalRooms, setTotalRooms] = useState(0);
+  const [trackCounts, setTrackCounts] = useState({});
   const [searchTerm, setSearchTerm] = useState(() => searchParams.get('search') || '');
   const [searchDebounced, setSearchDebounced] = useState(() => searchParams.get('search') || '');
   const [statusFilter, setStatusFilter] = useState(() => searchParams.get('status') || '');
@@ -115,6 +139,28 @@ const RoomList = () => {
   useEffect(() => {
     fetchRooms();
   }, [currentPage, statusFilter, searchDebounced, timePreset]);
+
+  // The list API has no track data, so load it per room from the statistics API.
+  // Rows render immediately; each count is filled in as its request returns.
+  useEffect(() => {
+    let cancelled = false;
+    setTrackCounts({});
+
+    rooms.forEach(async (room) => {
+      let count = null;
+      try {
+        const data = await getRoomStatisticsById(room.id);
+        count = data?.statistics?.total_tracks ?? null;
+      } catch (err) {
+        console.error(`Error fetching track count for room ${room.id}:`, err);
+      }
+      if (!cancelled) setTrackCounts((prev) => ({ ...prev, [room.id]: count }));
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [rooms]);
 
   const fetchRooms = async () => {
     try {
@@ -327,6 +373,9 @@ const RoomList = () => {
                   Status
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
+                  Participants / Tracks
+                </th>
+                <th className="px-6 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
                   Created At
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
@@ -346,7 +395,7 @@ const RoomList = () => {
             <tbody className="bg-white divide-y divide-gray-200">
               {rooms.length === 0 ? (
                 <tr>
-                  <td colSpan="7" className="px-6 py-4 text-center text-gray-500">
+                  <td colSpan="8" className="px-6 py-4 text-center text-gray-500">
                     No rooms found
                   </td>
                 </tr>
@@ -370,6 +419,9 @@ const RoomList = () => {
                         {getStatusBadge(room.status)}
                         {getSummaryBadge(room.summary_done)}
                       </div>
+                    </td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                      {formatCount(countParticipants(room.participants), 'participant')} · {formatTrackCount(trackCounts[room.id])}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                       {formatDate(room.created_at)}
