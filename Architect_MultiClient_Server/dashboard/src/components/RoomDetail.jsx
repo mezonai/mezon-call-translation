@@ -9,6 +9,7 @@ import {
 } from '../services/api';
 import { formatDate } from '../utils/datetime';
 import { getStatusBadge } from '../utils/display';
+import { countParticipants } from '../utils/participants';
 import MultilineText from './ui/MultilineText';
 
 const RoomDetail = () => {
@@ -35,6 +36,8 @@ const RoomDetail = () => {
 
   const [statistics, setStatistics] = useState(null);
   const [participants, setParticipants] = useState([]);
+  // `null` means the count could not be fetched.
+  const [participantCount, setParticipantCount] = useState(null);
   const [summary, setSummary] = useState(null);
   const [audioFiles, setAudioFiles] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -70,13 +73,14 @@ const RoomDetail = () => {
       setError(null);
       setAudioError(null);
       setParticipants([]);
+      setParticipantCount(null);
 
       // Fetch room details, statistics, and summaries in parallel
       const [statsData, summaryData, roomData] = await Promise.all([
         getRoomStatisticsById(roomId),
         getSummaryByRoomId(roomId),
         getRoomById(roomId).catch((err) => {
-          console.error("Failed to load participant names: ", err)
+          console.error("Failed to load room participants: ", err)
           return null;
         }),
       ]);
@@ -88,6 +92,7 @@ const RoomDetail = () => {
           ? roomData.room.participants
           : []
       );
+      setParticipantCount(roomData ? countParticipants(roomData.room?.participants) : null);
 
       setAudioLoading(true);
       try {
@@ -204,7 +209,13 @@ const RoomDetail = () => {
 
       {/* Statistics Cards */}
       {statistics && (
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+          <div className="bg-white rounded-lg shadow p-6">
+            <div className="text-sm font-medium text-gray-500">Participants</div>
+            <div className="mt-2 text-3xl font-bold text-gray-900">
+              {participantCount ?? '—'}
+            </div>
+          </div>
           <div className="bg-white rounded-lg shadow p-6">
             <div className="text-sm font-medium text-gray-500">Total Tracks</div>
             <div className="mt-2 text-3xl font-bold text-gray-900">

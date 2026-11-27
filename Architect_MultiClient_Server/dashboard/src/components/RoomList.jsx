@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getRooms, getRoomStatisticsById } from '../services/api';
 import { formatDate, formatCallDuration } from '../utils/datetime';
 import { getStatusBadge, getSummaryBadge } from '../utils/display';
+import { countParticipants } from '../utils/participants';
 import { ROOM_STATUS_FILTER_OPTIONS } from '../constants/roomStatus';
 import { TIME_RANGE_PRESET, TIME_RANGE_PRESET_OPTIONS, getTimeRangeForPreset } from '../constants/timeRange';
 
@@ -21,17 +22,6 @@ const selectClass =
   'hover:border-gray-300 transition-colors min-w-0 appearance-none bg-no-repeat bg-[length:1.25rem_1.25rem] bg-[right_0.75rem_center] cursor-pointer';
 
 const SKELETON_ROWS = 10;
-
-/** Unique participants of a room, excluding egress bots (EG_...), same rule as the room summary. */
-const countParticipants = (participants) => {
-  if (!Array.isArray(participants)) return 0;
-
-  const identities = participants
-    .map((p) => p?.participant_identity)
-    .filter((identity) => identity && !String(identity).startsWith('EG_'));
-
-  return new Set(identities).size;
-};
 
 const formatCount = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
