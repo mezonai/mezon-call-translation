@@ -62,6 +62,7 @@ class Room(Base):
     # Idempotency guard for room_record_done (audio-ingestion PLAN.md D19) --
     # set exactly once, atomically, by check_and_notify_room_recordings_ready().
     record_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    full_audio_info: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)  # type: ignore[explicit-any]
 
     __table_args__ = (
         Index("ix_rooms_room_name", "room_name"),

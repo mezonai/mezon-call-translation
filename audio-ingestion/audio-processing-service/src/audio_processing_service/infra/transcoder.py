@@ -1,16 +1,20 @@
-"""Raw PCM -> OGG/Opus transcode via ffmpeg subprocess.
+"""PCM transcoding, room OGG mixing, and output inspection via subprocesses.
 
 Command line recovered from the deleted agent-side encoder
 (agents/src/services/audio_recording_manager.py, see git history) -- kept
 identical on purpose so the output format matches exactly what client/bot
 already integrate against (audio-ingestion PLAN.md D20: keep the existing
 format). File-based rather than piped (see infra/storage.py's docstring for
-why) -- input/output are plain file paths instead of pipe:0/pipe:1.
+why): both the PCM encoder and the room mixer read and write local files.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from audio_processing_service.config import TranscodeConfig
@@ -78,3 +82,143 @@ async def transcode_pcm_to_ogg(
 
     if not output_path.exists() or output_path.stat().st_size == 0:
         raise TranscodeError(f"ffmpeg produced no output for {input_path.name}")
+
+
+async def _run_audio_command(
+    args: list[str], *, timeout_seconds: float, operation: str,
+) -> bytes:
+    """Collect command output and stop the child on timeout or cancellation."""
+    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+        raise TranscodeError("Audio command timeout must be finite and positive")
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except OSError as exc:
+        raise TranscodeError(f"Could not start {operation}: {exc}") from exc
+
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(), timeout=timeout_seconds,
+        )
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        await process.communicate()
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        raise TranscodeError(f"{operation} timed out after {timeout_seconds}s") from exc
+
+    if process.returncode != 0:
+        raise TranscodeError(
+            f"{operation} exited {process.returncode}: {stderr.decode(errors='replace')[:1000]}"
+        )
+    return stdout
+
+
+@dataclass(frozen=True)
+class MixTrack:
+    """One already-downloaded room track and where it starts on the room timeline."""
+
+    path: Path
+    offset_ns: int  # >= 0, relative to the room timeline origin
+
+
+# amix's own normalization divides every input by the number of active
+# inputs. Every track is silence-padded for its whole lifetime, so all of
+# them are "active" all the time and each voice would end up at 1/N volume.
+# Sum at unity gain instead and let a soft limiter catch the peaks of
+# overlapping speech. level=false turns off alimiter's auto-level, which
+# would otherwise add make-up gain on top of the limiting.
+_MIX_LIMITER = "alimiter=limit=0.95:attack=5:release=50:level=false"
+
+
+async def mix_ogg_tracks(
+    tracks: Sequence[MixTrack],
+    output_path: Path,
+    config: TranscodeConfig,
+    *,
+    timeout_seconds: float,
+) -> None:
+    """Mix local OGG/Opus tracks at their offsets into one new OGG/Opus file.
+
+    Each input is resampled to the output format, its timestamps are reset
+    to a plain sample count (asetpts=N/SR/TB, so the container's own start
+    time can't shift it), then delayed by its offset in whole samples.
+
+    No -xerror here (unlike the probes): a single damaged packet inside one
+    long track shouldn't fail the whole room's mix -- ffmpeg skips it.
+    """
+    if not tracks:
+        raise TranscodeError("Room audio mix requires at least one track")
+    if config.channels not in (1, 2):
+        raise TranscodeError("Room audio mix supports mono or stereo output")
+    if output_path.exists():
+        raise TranscodeError(f"Mix output already exists: {output_path}")
+
+    layout = "mono" if config.channels == 1 else "stereo"
+    args = [config.ffmpeg_path, "-hide_banner", "-loglevel", "error", "-nostdin", "-n"]
+    filters = []
+    for index, track in enumerate(tracks):
+        if track.offset_ns < 0:
+            raise TranscodeError(f"Invalid offset_ns for track {index}: {track.offset_ns}")
+        # Round once at the target sample rate, without a float timestamp.
+        delay_samples = (track.offset_ns * config.sample_rate + 500_000_000) // 1_000_000_000
+        args.extend(["-i", str(track.path)])
+        filters.append(
+            f"[{index}:a:0]aresample={config.sample_rate},"
+            f"aformat=sample_fmts=fltp:channel_layouts={layout},"
+            f"asetpts=N/SR/TB,adelay={delay_samples}S:all=1[a{index}]"
+        )
+
+    inputs = "".join(f"[a{index}]" for index in range(len(tracks)))
+    filters.append(
+        f"{inputs}amix=inputs={len(tracks)}:duration=longest:"
+        f"dropout_transition=0:normalize=0,{_MIX_LIMITER}[out]"
+    )
+    args.extend([
+        "-filter_complex", ";".join(filters), "-map", "[out]",
+        "-c:a", "libopus", "-b:a", f"{config.opus_bitrate_kbps}k",
+        "-vbr", "on", "-application", "voip", "-f", "ogg", str(output_path),
+    ])
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    await _run_audio_command(args, timeout_seconds=timeout_seconds, operation="Room audio mix")
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise TranscodeError("Room audio mix produced no output")
+
+
+async def probe_ogg_duration(
+    output_path: Path, *, ffprobe_path: str, timeout_seconds: float,
+) -> float:
+    """Check OGG/Opus stream metadata and return its positive duration.
+
+    Used both as a defensive check on every downloaded input track and on
+    the mixed output. Reads container/stream headers only (no full decode).
+    """
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise TranscodeError("Cannot inspect missing or empty audio output")
+    stdout = await _run_audio_command([
+        ffprobe_path, "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=codec_name,codec_type:format=format_name,duration",
+        "-of", "json", str(output_path),
+    ], timeout_seconds=timeout_seconds, operation="OGG output probe")
+    try:
+        info = json.loads(stdout)
+        streams = info["streams"]
+        container = info["format"]
+        if not streams or streams[0]["codec_type"] != "audio" or streams[0]["codec_name"] != "opus":
+            raise ValueError("Expected an Opus audio stream")
+        if "ogg" not in container["format_name"].split(","):
+            raise ValueError("Expected an OGG container")
+        duration = float(container["duration"])
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("Expected a finite, positive duration")
+    except (ValueError, KeyError, TypeError, IndexError) as exc:
+        raise TranscodeError(f"Invalid OGG/Opus output metadata: {exc}") from exc
+    return duration

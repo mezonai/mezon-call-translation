@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from orchestrator_service.models.room_models import FullAudioInfo
+
 
 class RetryType(StrEnum):
     SUMMARY = "summary"
@@ -39,6 +41,7 @@ class OverallContextResult(BaseModel):  # type: ignore[explicit-any]
 class RoomSummaryResponse(BaseModel):  # type: ignore[explicit-any]
     room_id: str = Field(description="Room ID", default="")
     room_name: str = Field(description="Room Name", default="")
+    full_audio_info: FullAudioInfo | None = None
     participants: list[str] = Field(description="Participants", default=[])
 
     # TODO: Use `Any` because these fields correspond to `dict[str, Any]` fields of the database `RoomSummary` model

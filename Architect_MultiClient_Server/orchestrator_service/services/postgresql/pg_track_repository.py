@@ -109,10 +109,18 @@ class PgTrackRepository:
         derivative_status: str,
         derivative_error: str | None = None,
         derivative_object_key: str | None = None,
+        derivative_bucket: str | None = None,
     ) -> dict[str, Any] | None:
         """Updates a track's derivative pipeline state (audio-ingestion
         PLAN.md D18). Independent of `status` (STT) -- see
         save_track_metadata's derivative_status param below.
+
+        derivative_bucket is the bucket audio-processing-service actually
+        uploaded the derivative to (derivative.completed's own `bucket`),
+        stored next to derivative_object_key so whoever reads the derivative
+        back (room audio mix) uses exactly where it was written, instead of
+        re-deriving it from `location` (the raw capture's location) or from
+        some other service's config.
         """
         session_factory = get_session_factory()
         now = datetime.now(UTC)
@@ -132,9 +140,12 @@ class PgTrackRepository:
                     # this is auxiliary metadata, not something queried on.
                     # Reassigning (not mutating in place) so SQLAlchemy's
                     # change-tracking picks it up.
+                    derivative_info: dict[str, str] = {"derivative_object_key": derivative_object_key}
+                    if derivative_bucket:
+                        derivative_info["derivative_bucket"] = derivative_bucket
                     track.audio_info = {
                         **(track.audio_info or {}),
-                        "derivative_object_key": derivative_object_key,
+                        **derivative_info,
                     }
 
                 await session.commit()

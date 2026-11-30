@@ -4,7 +4,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from orchestrator_service.auth.authorization import AuthContext
-from orchestrator_service.models.room_models import AudioTrackInfo, ParticipantModel
+from orchestrator_service.models.room_models import AudioTrackInfo, FullAudioInfo, ParticipantModel
 from orchestrator_service.services.postgresql.models import Room
 from orchestrator_service.services.postgresql.pg_summary_repository import (
     PgSummaryRepository,
@@ -15,6 +15,7 @@ from orchestrator_service.services.postgresql.pg_transcript_repository import (
     get_pg_transcript_repository,
 )
 from orchestrator_service.utils.logger import get_logger
+from orchestrator_service.utils.playable_audio import playable_derivative
 from orchestrator_service.utils.time_convert import convert_to_iso_8601
 
 logger = get_logger(__name__)
@@ -134,28 +135,29 @@ class RoomService:
 
         file_results: list[AudioTrackInfo] = []
         for track in tracks:
-            audio_info = track.audio_info
-            if not audio_info:
-                continue
             # "filename" here is the client-playable derivative (OGG/Opus),
             # not the raw PCM capture (audio-ingestion PLAN.md D28) -- same
             # field name/shape as before on purpose, so nothing downstream
             # needs to change, it just now points at something the client
-            # can actually play instead of headerless raw PCM (D6). Written
-            # by audio-processing-service's derivative.completed report,
-            # see pg_track_repository.py::update_track_derivative. Skip the
+            # can actually play instead of headerless raw PCM (D6). Skip the
             # track entirely (rather than fall back to the raw filename) if
             # the derivative isn't ready yet -- a raw PCM path isn't
             # something the client can use either way, so there is nothing
             # correct to show until it exists (D19: client polls this API
             # again after room_record_done fires).
-            derivative_filename = audio_info.get("derivative_object_key")
-            if not derivative_filename:
+            #
+            # Which tracks count as playable is decided by
+            # playable_derivative, shared with the full-room audio mix
+            # (RoomAudioMixService) -- keep it that way, so the mixed file
+            # always contains exactly the tracks listed here.
+            playable = playable_derivative(track)
+            if playable is None:
                 continue
+            audio_info = track.audio_info or {}
             file_results.append(
                 AudioTrackInfo(
                     participant_identity=str(track.participant_identity),
-                    filename=derivative_filename,
+                    filename=playable.object_key,
                     started_at_ns=audio_info.get("started_at_ns"),
                     ended_at_ns=audio_info.get("ended_at_ns"),
                 )
@@ -209,6 +211,31 @@ class RoomService:
 
         return result
 
+
+    async def get_full_audio_info(
+        self,
+        room_id: str,
+        auth: AuthContext,
+    ) -> FullAudioInfo | None:
+        if not auth.can_view_all_rooms:
+            has_access = await self.pg_transcript_repo.user_has_room_access(
+                room_id, auth.user_id
+            )
+            if not has_access:
+                raise HTTPException(
+                    status_code=403,
+                    detail="You don't have access to this room"
+                )
+
+        room = await self.pg_transcript_repo.get_room_by_id(room_id)
+        if room is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Room not found"
+            )
+        if room.full_audio_info is None:
+            return None
+        return FullAudioInfo.model_validate(room.full_audio_info)
 
 # Get singleton instance
 _room_service: RoomService | None = None

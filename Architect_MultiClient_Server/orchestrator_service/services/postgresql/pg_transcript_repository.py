@@ -178,7 +178,7 @@ class PgTranscriptRepository:
         except Exception as e:
             logger.error(f"Failed to save participant: {e}")
             return False
-    
+
 
     # TODO: Use `Any` type because `room_participants` input field from generate_summary() in SummaryService
     # has list[dict[str, Any]] type
@@ -769,6 +769,98 @@ class PgTranscriptRepository:
             logger.error(f"Failed to reset room transcription for room {room_id}: {e}", exc_info=True)
             raise
 
+
+    async def init_room_full_audio_info(
+        self,
+        room_id: str,
+        *,
+        job_id: str | None,
+        status: str,
+        start_ns: str | None,
+    ) -> bool:
+        """Start (or restart) a room's full-audio state, unconditionally.
+
+        Only called by RoomAudioMixService when it creates a mix job (status
+        "pending", job_id = the new task's id) or decides there is nothing to
+        mix ("failed", job_id None). Overwrites whatever was there before --
+        a new job_id is exactly what makes any late event of an older job
+        stop matching in apply_room_audio_mix_event below.
+        """
+        audio_info = {
+            "job_id": job_id,
+            "status": status,
+            "filename": None,
+            "start_ns": start_ns,
+            "duration_sec": None,
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        session_factory = get_session_factory()
+        try:
+            async with session_factory() as session:
+                stmt = (
+                    update(Room)
+                    .where(Room.id == room_id)
+                    .values(full_audio_info=audio_info)
+                    .returning(Room.id)
+                )
+                result = await session.execute(stmt)
+                await session.commit()
+                return result.scalar_one_or_none() is not None
+        except Exception as e:
+            logger.error(f"Failed to init full audio info for room {room_id}: {e}", exc_info=True)
+            return False
+
+    async def apply_room_audio_mix_event(
+        self,
+        room_id: str,
+        *,
+        job_id: str,
+        status: str,
+        filename: str | None,
+        start_ns: str | None,
+        duration_sec: float | None,
+    ) -> bool:
+        """Apply a worker-reported room_audio_mix.updated event, guarded.
+
+        Single atomic UPDATE, applied only if:
+          - the event belongs to the job currently on record (job_id match),
+            so a late event of an older job can never overwrite a newer one;
+          - the stored status is not terminal yet (completed/partial/failed),
+            so nothing -- e.g. a retried attempt re-reporting "processing" --
+            can move a finished job backwards.
+        pending -> processing -> processing (each retry re-reports it) ->
+        terminal are all allowed.
+
+        Returns True if applied, False if ignored by the guard (or the room
+        doesn't exist). Unlike the other methods here, a database error is
+        NOT swallowed: the caller must be able to tell "ignored on purpose"
+        (answer 200, the worker must not retry) from "could not save"
+        (answer 500, the worker should retry).
+        """
+        patch: dict[str, str | float | None] = {
+            "status": status,
+            "filename": filename,
+            "duration_sec": duration_sec,
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        if start_ns is not None:
+            patch["start_ns"] = start_ns
+
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            result = await session.execute(
+                text("""
+                    UPDATE rooms
+                    SET full_audio_info = full_audio_info || CAST(:patch AS JSONB)
+                    WHERE id = :id
+                      AND full_audio_info ->> 'job_id' = :job_id
+                      AND COALESCE(full_audio_info ->> 'status', '') NOT IN ('completed', 'partial', 'failed')
+                    RETURNING id
+                """),
+                {"id": room_id, "job_id": job_id, "patch": json.dumps(patch)},
+            )
+            await session.commit()
+            return result.fetchone() is not None
 
 
 # --------------- Singleton ---------------

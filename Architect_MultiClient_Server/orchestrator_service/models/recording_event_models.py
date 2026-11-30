@@ -62,9 +62,22 @@ class DerivativeEventRequest(BaseModel):  # type: ignore[explicit-any]
     error: str | None = None
 
 
+class RoomAudioMixEventRequest(BaseModel):  # type: ignore[explicit-any]
+    """Worker-reported room mix status; the repository sets updated_at."""
+
+    event: Literal["room_audio_mix.updated"]
+    room_id: str
+    job_id: str                 # RoomAudioMixTask.task_id -- events for any other job are ignored
+    status: Literal["processing", "completed", "partial", "failed"]
+    filename: str | None = None
+    start_ns: str | None = None
+    duration_sec: float | None = None
+
+
 RecordingEventPayload = Annotated[
     RecordingEventRequest
-    | DerivativeEventRequest,
+    | DerivativeEventRequest
+    | RoomAudioMixEventRequest,
     Field(discriminator="event"),
 ]
 

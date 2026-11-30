@@ -109,7 +109,7 @@ class RoomData(BaseModel):  # type: ignore[explicit-any]
     error: str | None = None
 
 
-class RoomListItemData(RoomData):
+class RoomListItemData(RoomData):  # type: ignore[explicit-any]
     summary_done: bool
 
 
@@ -147,3 +147,18 @@ class RoomStatisticResponse(BaseModel):  # type: ignore[explicit-any]
 class AudioInfoResponse(BaseModel):  # type: ignore[explicit-any]
     status: Literal["ok"] = "ok"
     file_results: list[AudioTrackInfo]
+
+
+class FullAudioInfo(BaseModel): # type: ignore[explicit-any]
+    """Metadata for the room's mixed OGG/Opus audio."""
+    status: Literal["pending", "processing", "completed", "failed", "partial"]
+    filename: str | None = None
+    start_ns: str | None = None
+    duration_sec: float | None = None
+    updated_at: datetime
+
+
+class FullAudioInfoResponse(BaseModel):  # type: ignore[explicit-any]
+    """Full audio metadata; null when no mix metadata exists."""
+    status: Literal["ok"] = "ok"
+    full_audio_info: FullAudioInfo | None

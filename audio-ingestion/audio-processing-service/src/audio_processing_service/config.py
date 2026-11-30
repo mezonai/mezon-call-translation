@@ -94,6 +94,7 @@ class TranscodeConfig:
     channels: int = 1
     opus_bitrate_kbps: int = 32
     ffmpeg_timeout_seconds: float = 300.0
+    ffprobe_path: str = "ffprobe"
 
     @classmethod
     def from_env(cls) -> "TranscodeConfig":
@@ -103,6 +104,33 @@ class TranscodeConfig:
             channels=int(os.getenv("TRANSCODE_CHANNELS", "1")),
             opus_bitrate_kbps=int(os.getenv("TRANSCODE_OPUS_BITRATE_KBPS", "32")),
             ffmpeg_timeout_seconds=float(os.getenv("TRANSCODE_FFMPEG_TIMEOUT_SECONDS", "300")),
+            ffprobe_path=os.getenv("FFPROBE_PATH", "ffprobe"),
+        )
+
+
+@dataclass
+class RoomMixConfig:
+    """Full-room audio mix job (room_audio_mix:stream).
+
+    Separate from TranscodeConfig/RedisConfig on purpose: one mix job covers a
+    whole room (every track, possibly hours long), so it needs far more time
+    than transcoding one track.
+
+    claim_min_idle_time_ms must stay larger than the longest a job can take
+    (download + mix + upload): XAUTOCLAIM measures idle time from when the
+    message was delivered, not from worker heartbeats, so a shorter value lets
+    another worker instance claim a job that is still running and mix the
+    same room twice in parallel.
+    """
+
+    ffmpeg_timeout_seconds: float = 1800.0
+    claim_min_idle_time_ms: int = 2_700_000
+
+    @classmethod
+    def from_env(cls) -> "RoomMixConfig":
+        return cls(
+            ffmpeg_timeout_seconds=float(os.getenv("ROOM_MIX_FFMPEG_TIMEOUT_SECONDS", "1800")),
+            claim_min_idle_time_ms=int(os.getenv("ROOM_MIX_CLAIM_MIN_IDLE_TIME_MS", "2700000")),
         )
 
 
@@ -144,6 +172,7 @@ class Config:
         self.redis = RedisConfig.from_env()
         self.minio = MinIOConfig.from_env()
         self.transcode = TranscodeConfig.from_env()
+        self.room_mix = RoomMixConfig.from_env()
         self.orchestrator = OrchestratorConfig.from_env()
         self.logger = LoggerConfig.from_env()
 
