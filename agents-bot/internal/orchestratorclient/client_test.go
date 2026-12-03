@@ -11,7 +11,7 @@ import (
 
 func TestSummaryMetadataFlow(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/v2/mezon/bot/login", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/v2/auth/mezon/bot/login", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Account struct {
 				AppID string `json:"appid"`
@@ -24,7 +24,7 @@ func TestSummaryMetadataFlow(t *testing.T) {
 		if body.Account.AppID != "bot-id" || body.Account.Token != "bot-token" {
 			t.Fatalf("unexpected credentials: %+v", body.Account)
 		}
-		_ = json.NewEncoder(w).Encode(BotSession{AccessToken: "orch-token", ExpiresIn: 3600})
+		_ = json.NewEncoder(w).Encode(BotSession{AccessToken: "orch-token", RefreshToken: "refresh-token", ExpiresIn: 3600})
 	})
 	mux.HandleFunc("GET /api/v2/sse/metadata", func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer orch-token" {

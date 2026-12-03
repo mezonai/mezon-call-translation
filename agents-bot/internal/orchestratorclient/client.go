@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,6 +16,34 @@ import (
 )
 
 var ErrUnauthorized = errors.New("orchestratorclient: unauthorized")
+var ErrForbidden = errors.New("orchestratorclient: forbidden")
+
+type HTTPError struct {
+	Path       string
+	StatusCode int
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("orchestratorclient: %s HTTP %d", e.Path, e.StatusCode)
+}
+
+func (e *HTTPError) Is(target error) bool {
+	return (target == ErrUnauthorized && e.StatusCode == http.StatusUnauthorized) ||
+		(target == ErrForbidden && e.StatusCode == http.StatusForbidden)
+}
+
+// Retryable reports temporary read/recovery failures, not permission failures.
+func Retryable(err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	var status *HTTPError
+	if errors.As(err, &status) {
+		return status.StatusCode == 401 || status.StatusCode == 408 || status.StatusCode == 429 || status.StatusCode >= 500
+	}
+	var network net.Error
+	return errors.As(err, &network)
+}
 
 type Client struct {
 	baseURL    string
@@ -56,9 +85,17 @@ type MeetingSummary struct {
 }
 
 type RoomSummary struct {
-	RoomID      string         `json:"room_id"`
-	RoomName    string         `json:"room_name"`
-	SummaryData MeetingSummary `json:"summary_data"`
+	RoomID          string           `json:"room_id"`
+	RoomName        string           `json:"room_name"`
+	SummaryData     MeetingSummary   `json:"summary_data"`
+	CreatedAt       string           `json:"created_at"`
+	FinalizedAt     string           `json:"finalized_at"`
+	SpeechDurations []SpeechDuration `json:"speech_durations"`
+}
+
+type SpeechDuration struct {
+	ParticipantIdentity string  `json:"participant_identity"`
+	DurationSeconds     float64 `json:"duration"`
 }
 
 type summaryDetailResponse struct {
@@ -82,45 +119,50 @@ type participantListResponse struct {
 // orchestrator JWT. The JWT authorizes metadata SSE and room-summary reads;
 // it is distinct from the Mezon session token used by SendSystemMessage.
 func (c *Client) AuthenticateBot(ctx context.Context, appID, token string) (*BotSession, error) {
-	body, err := json.Marshal(map[string]any{
+	return c.postSession(ctx, "/api/v2/auth/mezon/bot/login", map[string]any{
 		"account": map[string]string{
 			"appid": appID,
 			"token": token,
 		},
 	})
+}
+
+func (c *Client) RefreshSession(ctx context.Context, refreshToken string) (*BotSession, error) {
+	return c.postSession(ctx, "/api/v2/auth/refresh", map[string]string{"refresh_token": refreshToken})
+}
+
+func (c *Client) postSession(ctx context.Context, path string, payload any) (*BotSession, error) {
+	body, err := json.Marshal(payload)
 	if err != nil {
-		return nil, fmt.Errorf("orchestratorclient: encode bot login: %w", err)
+		return nil, fmt.Errorf("orchestratorclient: encode %s: %w", path, err)
 	}
 
 	req, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodPost,
-		c.baseURL+"/api/v2/mezon/bot/login",
+		c.baseURL+path,
 		strings.NewReader(string(body)),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("orchestratorclient: build bot login request: %w", err)
+		return nil, fmt.Errorf("orchestratorclient: build %s request: %w", path, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("orchestratorclient: bot login: %w", err)
+		return nil, fmt.Errorf("orchestratorclient: %s: %w", path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("%w: bot login HTTP %d", ErrUnauthorized, resp.StatusCode)
-	}
-	if resp.StatusCode >= http.StatusBadRequest {
-		return nil, fmt.Errorf("orchestratorclient: bot login: HTTP %d", resp.StatusCode)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, &HTTPError{Path: path, StatusCode: resp.StatusCode}
 	}
 
 	var session BotSession
 	if err := json.NewDecoder(resp.Body).Decode(&session); err != nil {
-		return nil, fmt.Errorf("orchestratorclient: decode bot login: %w", err)
+		return nil, fmt.Errorf("orchestratorclient: decode %s: %w", path, err)
 	}
-	if session.AccessToken == "" {
-		return nil, fmt.Errorf("orchestratorclient: bot login returned an empty access token")
+	if session.AccessToken == "" || session.RefreshToken == "" {
+		return nil, fmt.Errorf("orchestratorclient: %s returned an incomplete token pair", path)
 	}
 	return &session, nil
 }
@@ -149,11 +191,8 @@ func (c *Client) StreamMetadata(
 		return fmt.Errorf("orchestratorclient: metadata SSE: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("%w: metadata SSE HTTP %d", ErrUnauthorized, resp.StatusCode)
-	}
-	if resp.StatusCode >= http.StatusBadRequest {
-		return fmt.Errorf("orchestratorclient: metadata SSE: HTTP %d", resp.StatusCode)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &HTTPError{Path: req.URL.Path, StatusCode: resp.StatusCode}
 	}
 
 	scanner := bufio.NewScanner(resp.Body)
@@ -245,11 +284,8 @@ func (c *Client) getJSON(ctx context.Context, accessToken, path string, result a
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("%w: HTTP %d", ErrUnauthorized, resp.StatusCode)
-	}
-	if resp.StatusCode >= http.StatusBadRequest {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &HTTPError{Path: path, StatusCode: resp.StatusCode}
 	}
 	if err := json.NewDecoder(resp.Body).Decode(result); err != nil {
 		return fmt.Errorf("decode response: %w", err)

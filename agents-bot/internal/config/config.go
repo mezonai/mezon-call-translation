@@ -5,8 +5,11 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
+	"time"
+	_ "time/tzdata"
 )
 
 type Config struct {
@@ -29,19 +32,23 @@ type Config struct {
 
 	// Post-meeting summary DM delivery. SendSystemMessage is an HTTP-only
 	// Mezon API, so its base URL is separate from the SDK gateway address.
-	MezonSystemAPIURL string
+	MezonSystemAPIURL    string
+	MeetingDetailBaseURL string
+	MeetingTimezone      string
 }
 
 func FromEnv() (Config, error) {
 	cfg := Config{
-		BotID:               requireEnv("MEZON_BOT_ID"),
-		BotToken:            requireEnv("MEZON_BOT_TOKEN"),
-		MezonHost:           getEnv("MEZON_HOST", ""),
-		MezonPort:           getEnv("MEZON_PORT", ""),
-		MezonTLSInsecure:    getEnv("MEZON_TLS_INSECURE", "") == "true",
-		OrchestratorBaseURL: getEnv("ORCHESTRATOR_BASE_URL", "http://localhost:8002"),
-		InternalAPISecret:   getEnv("INTERNAL_API_SECRET", ""),
-		MezonSystemAPIURL:   getEnv("MEZON_SYSTEM_API_URL", "http://127.0.0.1:7350"),
+		BotID:                requireEnv("MEZON_BOT_ID"),
+		BotToken:             requireEnv("MEZON_BOT_TOKEN"),
+		MezonHost:            getEnv("MEZON_HOST", ""),
+		MezonPort:            getEnv("MEZON_PORT", ""),
+		MezonTLSInsecure:     getEnv("MEZON_TLS_INSECURE", "") == "true",
+		OrchestratorBaseURL:  getEnv("ORCHESTRATOR_BASE_URL", "http://localhost:8002"),
+		InternalAPISecret:    getEnv("INTERNAL_API_SECRET", ""),
+		MezonSystemAPIURL:    getEnv("MEZON_SYSTEM_API_URL", "http://127.0.0.1:7350"),
+		MeetingDetailBaseURL: getEnv("MEETING_DETAIL_BASE_URL", "https://mezon.ai/developers/transcript-calls"),
+		MeetingTimezone:      getEnv("MEETING_TIMEZONE", "Asia/Ho_Chi_Minh"),
 	}
 
 	if cfg.BotID == "" {
@@ -59,6 +66,13 @@ func FromEnv() (Config, error) {
 		return Config{}, fmt.Errorf("config: invalid GATEWAY_PORT: %w", err)
 	}
 	cfg.GatewayPort = port
+	if _, err := time.LoadLocation(cfg.MeetingTimezone); err != nil {
+		return Config{}, fmt.Errorf("config: invalid MEETING_TIMEZONE: %w", err)
+	}
+	detailURL, err := url.Parse(cfg.MeetingDetailBaseURL)
+	if err != nil || detailURL.Host == "" || (detailURL.Scheme != "http" && detailURL.Scheme != "https") || detailURL.RawQuery != "" || detailURL.Fragment != "" {
+		return Config{}, fmt.Errorf("config: MEETING_DETAIL_BASE_URL must be an absolute HTTP(S) URL without query or fragment")
+	}
 
 	return cfg, nil
 }

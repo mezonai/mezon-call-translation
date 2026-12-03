@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -23,9 +22,9 @@ func (g *Gateway) runSummaryNotifier(ctx context.Context) {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		// Authenticate with orchestrator. This token is used only for orchestrator endpoints:
-			// - Metadata SSE
-			// - Summary retrieval
-			// - Participant retrieval
+		// - Metadata SSE
+		// - Summary retrieval
+		// - Participant retrieval
 		session, err := g.summaryOrch.AuthenticateBot(ctx, g.cfg.BotID, g.cfg.BotToken)
 		if err == nil {
 			logging.L.Info("agents-bot: authenticated for summary metadata SSE")
@@ -42,10 +41,7 @@ func (g *Gateway) runSummaryNotifier(ctx context.Context) {
 						return nil
 					}
 
-					handleErr := g.handleRoomSummaryDone(ctx, session.AccessToken, event)
-					if errors.Is(handleErr, orchestratorclient.ErrUnauthorized) {
-						return handleErr
-					}
+					handleErr := g.handleRoomSummaryDone(ctx, session, event)
 					if handleErr != nil {
 						logging.L.Error(
 							"agents-bot: process room_summary_done failed",
@@ -58,6 +54,10 @@ func (g *Gateway) runSummaryNotifier(ctx context.Context) {
 		}
 
 		if ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, orchestratorclient.ErrForbidden) {
+			logging.L.Error("agents-bot: metadata SSE access denied; fix permissions and restart", logging.ErrAttrs(err)...)
 			return
 		}
 		logging.L.Warn("agents-bot: summary metadata SSE disconnected", append(logging.ErrAttrs(err), "retry_in", backoff)...)
@@ -81,22 +81,26 @@ func (g *Gateway) runSummaryNotifier(ctx context.Context) {
 
 func (g *Gateway) handleRoomSummaryDone(
 	ctx context.Context,
-	orchestratorToken string,
+	session *orchestratorclient.BotSession,
 	event orchestratorclient.MetadataEvent,
 ) error {
-	summary, err := g.summaryOrch.GetRoomSummary(ctx, orchestratorToken, event.Room.RoomID)
+	// Finish authentication/read retries before entering the delivery loop.
+	summary, participants, err := g.fetchSummaryData(ctx, session, event.Room.RoomID, time.Second)
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(summary.RoomName) == "" {
 		summary.RoomName = event.Room.RoomName
 	}
-	participants, err := g.summaryOrch.GetRoomParticipants(ctx, orchestratorToken, event.Room.RoomID)
+	location, err := time.LoadLocation(g.cfg.MeetingTimezone)
 	if err != nil {
-		return err
+		return fmt.Errorf("meeting timezone: %w", err)
 	}
-
-	messageText := formatSummaryText(summary)
+	messageText := formatSummaryText(MeetingMessageData{
+		Summary: summary, Participants: participants, BotUserID: g.client.ClientID,
+		Timezone:  location,
+		DetailURL: strings.TrimRight(g.cfg.MeetingDetailBaseURL, "/") + "/" + summary.RoomID,
+	})
 	if messageText == "" {
 		return fmt.Errorf("completed summary contains no message text")
 	}
@@ -143,43 +147,4 @@ func (g *Gateway) recipientIDs(participants []orchestratorclient.Participant) []
 		result = append(result, participantID)
 	}
 	return result
-}
-
-func formatSummaryText(summary *orchestratorclient.RoomSummary) string {
-	if summary == nil {
-		return ""
-	}
-
-	parts := make([]string, 0, 3)
-	title := "Meeting summary"
-	if roomName := strings.TrimSpace(summary.RoomName); roomName != "" && roomName != "Unknown" {
-		title += ": " + roomName
-	}
-	parts = append(parts, title)
-	if text := strings.TrimSpace(summary.SummaryData.Summary); text != "" {
-		parts = append(parts, text)
-	}
-
-	owners := make([]string, 0, len(summary.SummaryData.ActionItems))
-	for owner := range summary.SummaryData.ActionItems {
-		owners = append(owners, owner)
-	}
-	sort.Strings(owners)
-	actions := make([]string, 0)
-	for _, owner := range owners {
-		for _, task := range summary.SummaryData.ActionItems[owner] {
-			if task = strings.TrimSpace(task); task != "" {
-				actions = append(actions, fmt.Sprintf("• %s: %s", owner, task))
-			}
-		}
-	}
-	if len(actions) > 0 {
-		parts = append(parts, "Action items\n"+strings.Join(actions, "\n"))
-	}
-
-	// A title alone is not a useful notification.
-	if len(parts) == 1 {
-		return ""
-	}
-	return strings.Join(parts, "\n\n")
 }

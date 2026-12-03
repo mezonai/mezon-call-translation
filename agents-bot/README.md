@@ -37,6 +37,8 @@ All via environment variables (`internal/config/config.go`), loaded from a `.env
 | `ORCHESTRATOR_BASE_URL` | no | `http://localhost:8002` | Base URL used to POST forwarded chat to `orchestrator_service`. |
 | `INTERNAL_API_SECRET` | no | `""` (unset) | Bearer token sent as `Authorization` on the orchestrator push call, if set. |
 | `MEZON_SYSTEM_API_URL` | no | `http://127.0.0.1:7350` | Base URL of the Mezon API HTTP listener that exposes `SendSystemMessage`. |
+| `MEETING_DETAIL_BASE_URL` | no | `https://mezon.ai/developers/transcript-calls` | Frontend detail URL prefix; the room UUID is appended. |
+| `MEETING_TIMEZONE` | no | `Asia/Ho_Chi_Minh` | IANA timezone for meeting timestamps in the summary DM. |
 | `LOG_LEVEL` | no | `info` | Any `log/slog`-parseable level string. |
 
 ## Running standalone
@@ -79,7 +81,9 @@ internal/logging/             process-wide slog logger
 - **Two identifiers per room, not one.** `room_name` is the Mezon voice-channel id as a string (stable per channel, reused across calls over time); `room_id` is orchestrator's own per-call UUID, used to reject a stale unregister from an older session after a channel gets reused.
 - **Two different bearer tokens are involved.** The orchestrator bot-login response supplies the JWT used for SSE/summary/participant reads. The live Mezon SDK session supplies the token used by `SendSystemMessage`; neither token is stored in configuration separately.
 - **The summary roster comes from orchestrator persistence.** `room_summary_done` contains the `room_id`; the notifier reads `/api/v2/rooms/participant/{room_id}` and ignores guest/non-numeric identities and the agent's own id before creating DMs.
+- **One combined DM per recipient.** Vietnamese summary heading, local meeting times, participant speaking minutes/percentages, original Context/Key Discussions text, numbered tasks grouped by roster name, and the detail link are sent together in one plain-text message. Missing names retain the original ID or label. Empty tasks are omitted. Participant count matches the displayed roster and excludes the bot. Duration uses `finalized_at - created_at`; speech percentages use that duration and need not sum to 100%. Friendly meeting numbers/channel display names and bold styling are deferred.
 - **Summary notification currently follows the live SSE stream.** If `agents-bot` is offline at the exact time an event is emitted, this implementation does not replay the persisted metadata-event history after restart.
+- **Orchestrator read retries.** Login uses `/api/v2/auth/mezon/bot/login`. Summary/roster reads stay inside one simple three-attempt loop, with 1s/2s backoff. A `401` schedules token refresh before the next read; missing/rejected refresh credentials fall back to login. Both rotated tokens are saved. Successful reads are kept in local variables so only missing data is fetched again. Temporary network/server errors can retry; `403` stops immediately. The callback retains the current event in memory during recovery, with no restart persistence. DM delivery is outside the retry loop and is never repeated by authentication recovery. Mezon session refresh and send retries are not implemented here. An SSE subscription `403` stops the notifier until permissions are fixed and the service is restarted.
 - **Why this is a separate binary from `agents`/`worker-manager`:** it isn't discoverable from `agents-bot`'s own code — `mezon-sfu` has no data channel, so chat/identity had to be solved by a bot joining Mezon's real chat API directly, architecturally unrelated to the per-room SFU media pipeline `agent`/`worker-manager` implement. It shares the bot's `AGENT_USER_ID` identity with the SFU agents by convention, not by any code-level coupling.
 
 ## Open questions
