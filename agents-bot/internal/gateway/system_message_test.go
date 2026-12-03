@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,12 @@ func TestSendSystemMessageProtobufHTTP(t *testing.T) {
 		if body.ChannelId != 456 || body.Mode != 4 {
 			t.Fatalf("message = %+v", body)
 		}
+		var content MeetingContent
+		if err := json.Unmarshal([]byte(body.Content), &content); err != nil || len(content.Embed) != 1 {
+			t.Errorf("missing embed in protobuf content: %s err=%v", body.Content, err)
+		} else if content.Embed[0].Author.URL != "https://mezon.ai/developers/transcript-calls/room-1" || len(content.Embed[0].Fields) != 3 {
+			t.Errorf("unexpected card: %+v", content.Embed[0])
+		}
 
 		response, err := proto.Marshal(&rtapi.ChannelMessageAck{ChannelId: 456, MessageId: 789})
 		if err != nil {
@@ -46,10 +53,14 @@ func TestSendSystemMessageProtobufHTTP(t *testing.T) {
 		cfg:        config.Config{MezonSystemAPIURL: server.URL},
 		systemHTTP: server.Client(),
 	}
+	encodedContent, err := encodeMeetingContent(exampleMeetingContent())
+	if err != nil {
+		t.Fatal(err)
+	}
 	ack, err := g.sendSystemMessage(context.Background(), "session-token", &rtapi.ChannelMessageSend{
 		ClanId:    0,
 		ChannelId: 456,
-		Content:   `{"t":"summary"}`,
+		Content:   string(encodedContent),
 		Mode:      4,
 	})
 	if err != nil {

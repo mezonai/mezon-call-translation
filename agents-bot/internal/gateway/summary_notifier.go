@@ -96,12 +96,12 @@ func (g *Gateway) handleRoomSummaryDone(
 	if err != nil {
 		return fmt.Errorf("meeting timezone: %w", err)
 	}
-	messageText := formatSummaryText(MeetingMessageData{
+	messageContent := buildSummaryContent(MeetingMessageData{
 		Summary: summary, Participants: participants, BotUserID: g.client.ClientID,
 		Timezone:  location,
 		DetailURL: strings.TrimRight(g.cfg.MeetingDetailBaseURL, "/") + "/" + summary.RoomID,
 	})
-	if messageText == "" {
+	if messageContent == nil {
 		return fmt.Errorf("completed summary contains no message text")
 	}
 	recipients := g.recipientIDs(participants)
@@ -112,7 +112,7 @@ func (g *Gateway) handleRoomSummaryDone(
 
 	for _, participantID := range recipients {
 		sendCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		ack, sendErr := g.sendSummaryDM(sendCtx, participantID, messageText)
+		ack, sendErr := g.sendSummaryDM(sendCtx, participantID, messageContent)
 		cancel()
 		if sendErr != nil {
 			// Delivery is independent per participant: one invalid/unreachable DM
