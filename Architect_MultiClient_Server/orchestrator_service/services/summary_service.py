@@ -61,6 +61,7 @@ from orchestrator_service.utils.participant_identity import (
     build_username_maps,
     format_key_discussions,
     group_next_focus_by_user,
+    is_egress_identity,
     sanitize_and_decode_list,
     sanitize_title,
 )
@@ -799,7 +800,7 @@ class SummaryService:
 
         for p in room_participants:
             user_id = p.get("participant_identity")
-            if user_id and not user_id.startswith("EG_"):
+            if user_id and not is_egress_identity(user_id):
                 speech_durations.append({"participant_identity": user_id, "duration": p.get("duration", 0.0)})
 
         summary_dict["speech_durations"] = speech_durations

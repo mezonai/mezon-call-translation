@@ -22,6 +22,10 @@ const selectClass =
 
 const SKELETON_ROWS = 10;
 
+/** Counts come from the backend; `null`/missing means unavailable and is never shown as 0. */
+const formatCount = (count, noun) =>
+  typeof count === 'number' ? `${count} ${noun}${count === 1 ? '' : 's'}` : `— ${noun}s`;
+
 function TableSkeleton() {
   return (
     <tbody className="bg-white divide-y divide-gray-200">
@@ -35,6 +39,9 @@ function TableSkeleton() {
           </td>
           <td className="px-6 py-4 whitespace-nowrap">
             <div className="h-5 bg-gray-200 rounded-full w-20" />
+          </td>
+          <td className="px-6 py-4 whitespace-nowrap">
+            <div className="h-4 bg-gray-200 rounded w-40" />
           </td>
           <td className="px-6 py-4 whitespace-nowrap">
             <div className="h-4 bg-gray-200 rounded w-28" />
@@ -327,6 +334,9 @@ const RoomList = () => {
                   Status
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
+                  Participants / Tracks
+                </th>
+                <th className="px-6 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
                   Created At
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
@@ -346,7 +356,7 @@ const RoomList = () => {
             <tbody className="bg-white divide-y divide-gray-200">
               {rooms.length === 0 ? (
                 <tr>
-                  <td colSpan="7" className="px-6 py-4 text-center text-gray-500">
+                  <td colSpan="8" className="px-6 py-4 text-center text-gray-500">
                     No rooms found
                   </td>
                 </tr>
@@ -382,6 +392,9 @@ const RoomList = () => {
                         {getStatusBadge(room.status)}
                         {getSummaryBadge(room.summary_done)}
                       </div>
+                    </td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                      {formatCount(room.participant_count, 'participant')} · {formatCount(room.track_count, 'track')}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                       {formatDate(room.created_at)}

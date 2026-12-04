@@ -15,6 +15,7 @@ from orchestrator_service.services.postgresql.pg_transcript_repository import (
     get_pg_transcript_repository,
 )
 from orchestrator_service.utils.logger import get_logger
+from orchestrator_service.utils.participant_identity import count_participants
 from orchestrator_service.utils.time_convert import convert_to_iso_8601
 
 logger = get_logger(__name__)
@@ -60,6 +61,7 @@ class RoomService:
 
         room_ids = [room.id for room in rooms]
         summary_by_room = await self.pg_summary_repo.get_summary_status_and_title_by_room_ids(room_ids)
+        track_counts = await self.pg_transcript_repo.get_track_counts_by_room_ids(room_ids)
 
         items = []
         for room in rooms:
@@ -69,6 +71,10 @@ class RoomService:
                     **self._serialize_room(room),
                     "summary_done": summary_done,
                     "title": title,
+                    # Counted from the participants already loaded with the room: no extra query.
+                    "participant_count": count_participants(room.participants),
+                    # None = count unavailable (query failed), not "no tracks"
+                    "track_count": None if track_counts is None else track_counts.get(room.id, 0),
                 }
             )
         return items, total
@@ -112,6 +118,7 @@ class RoomService:
             "room_id": room.id,
             "room_name": room.room_name,
             "status": room.status,
+            "participant_count": count_participants(room.participants),
             "total_tracks": total_tracks,
             "completed_tracks": completed_tracks,
             "remaining_tracks": total_tracks - completed_tracks,
