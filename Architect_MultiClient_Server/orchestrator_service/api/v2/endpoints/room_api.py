@@ -12,6 +12,7 @@ from orchestrator_service.auth.authorization import AuthContext, require_any_per
 from orchestrator_service.constants.permissions import ROOMS_VIEW_ALL, ROOMS_VIEW_OWN
 from orchestrator_service.models.room_models import (
     AudioInfoResponse,
+    FullAudioInfoResponse,
     RoomDetailResponse,
     RoomIdPath,
     RoomListQuery,
@@ -121,6 +122,30 @@ async def get_audio_info(
         status="ok",
         file_results=file_results,
     )
+
+
+@router.get(
+    "/full_audio_info/{room_id}",
+    response_model=FullAudioInfoResponse,
+    response_description="Get the full-room mixed audio info for a room",
+)
+async def get_full_audio_info(
+    room_id: RoomIdPath,
+    auth: AuthContext = Depends(require_any_permission(ROOMS_VIEW_ALL, ROOMS_VIEW_OWN)),
+    room_service: RoomService = Depends(get_room_service),
+) -> FullAudioInfoResponse:
+    """
+    Get the full-room mixed audio (all participants on one timeline) for a room.
+
+    Returns:
+    - full_audio_info: null if no mix was ever started for this room, otherwise
+      its status (pending / processing / completed / partial / failed), the
+      object key (filename) once completed or partial, the timeline origin
+      start_ns (epoch ns -- a single track's started_at_ns minus start_ns is
+      its position in the mixed file) and duration_sec.
+    """
+    full_audio_info = await room_service.get_full_audio_info(str(room_id), auth)
+    return FullAudioInfoResponse(full_audio_info=full_audio_info)
 
 
 @router.post("/id/{room_id}/retry-transcription", response_description="Retry transcription for all tracks of a room")

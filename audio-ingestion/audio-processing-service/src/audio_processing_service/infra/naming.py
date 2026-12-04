@@ -21,3 +21,10 @@ def build_derivative_key(raw_object_key: str) -> str:
     # still produces a distinct, valid key rather than colliding with the
     # raw object.
     return raw_object_key + ".ogg"
+
+
+def build_room_mix_key(room_id: str) -> str:
+    """Full-room mix output, next to the room's per-track files
+    (`{room_id}/...`). Fixed name on purpose: re-running a room's mix
+    overwrites the previous output instead of leaving stale copies behind."""
+    return f"{room_id}/full-audio.ogg"

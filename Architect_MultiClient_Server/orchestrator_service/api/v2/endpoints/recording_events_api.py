@@ -15,6 +15,7 @@ from orchestrator_service.models.recording_event_models import (
     RecordingEventPayload,
     RecordingEventRequest,
     RecordingEventResponse,
+    RoomAudioMixEventRequest,
 )
 from orchestrator_service.services.recording_event_service import RecordingEventService
 
@@ -37,5 +38,8 @@ async def recording_events_endpoint(  # type: ignore[explicit-any]
 
     if isinstance(body, RecordingEventRequest):
         return await recording_event_service.handle_recording_event(body)
+
+    if isinstance(body, RoomAudioMixEventRequest):
+        return await recording_event_service.handle_room_audio_mix_event(body)
 
     return await recording_event_service.handle_derivative_event(body)
