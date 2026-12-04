@@ -13,6 +13,7 @@ from orchestrator_service.services.postgresql.pg_summary_repository import (
 from orchestrator_service.services.postgresql.pg_transcript_repository import (
     PgTranscriptRepository,
     get_pg_transcript_repository,
+    is_egress_track,
 )
 from orchestrator_service.utils.logger import get_logger
 from orchestrator_service.utils.time_convert import convert_to_iso_8601
@@ -60,11 +61,14 @@ class RoomService:
 
         room_ids = [room.id for room in rooms]
         summary_by_room = await self.pg_summary_repo.get_summary_done_by_room_ids(room_ids)
+        track_counts = await self.pg_transcript_repo.get_track_counts_by_room_ids(room_ids)
 
         items = [
             {
                 **self._serialize_room(room),
                 "summary_done": summary_by_room.get(room.id, False),
+                # None = count unavailable (query failed), not "no tracks"
+                "track_count": None if track_counts is None else track_counts.get(room.id, 0),
             }
             for room in rooms
         ]
@@ -93,7 +97,9 @@ class RoomService:
                 raise HTTPException(status_code=403, detail="You don't have access to this room")
 
         summary, room = await self.pg_summary_repo.get_summary_by_room_id(room_id)
-        tracks = await self.pg_transcript_repo.get_tracks_by_room(room_id)
+        all_tracks = await self.pg_transcript_repo.get_tracks_by_room(room_id)
+        # Same rule as the room list's track_count, so both screens match.
+        tracks = [t for t in all_tracks if not is_egress_track(t)]
         if not room:
             raise HTTPException(status_code=404, detail=f"Room with ID '{room_id}' not found")
 

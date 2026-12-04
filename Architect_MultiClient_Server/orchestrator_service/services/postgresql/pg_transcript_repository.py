@@ -26,6 +26,17 @@ _T = TypeVar("_T")
 
 logger = get_logger(__name__)
 
+# LiveKit Egress prefix. Tracks marked with it are left out of track counts
+# (room list and room statistics), so both screens always show the same number.
+EGRESS_PREFIX = "EG_"
+
+
+def is_egress_track(track: Track) -> bool:
+    """Python counterpart of the SQL filter in get_track_counts_by_room_ids()."""
+    return (track.id or "").startswith(EGRESS_PREFIX) or (track.participant_identity or "").startswith(
+        EGRESS_PREFIX
+    )
+
 
 class PgTranscriptRepository:
     """PostgreSQL-backed transcript repository. Drop-in for MongoDBService."""
@@ -216,6 +227,36 @@ class PgTranscriptRepository:
         except Exception as e:
             logger.error(f"Failed to get tracks by room: {e}")
             return []
+
+    async def get_track_counts_by_room_ids(self, room_ids: list[uuid.UUID]) -> dict[uuid.UUID, int] | None:
+        """Number of tracks per room, in one query for a whole page of rooms.
+
+        Egress tracks (see is_egress_track) are not counted.
+        Rooms without tracks are absent from the result (callers treat them as 0).
+        Returns None on failure so callers can tell "unknown" apart from "no tracks".
+        """
+        if not room_ids:
+            return {}
+
+        # COALESCE: a NULL participant_identity must not turn the NOT(...) into NULL and drop the row.
+        is_egress = or_(
+            Track.id.startswith(EGRESS_PREFIX, autoescape=True),
+            func.coalesce(Track.participant_identity, "").startswith(EGRESS_PREFIX, autoescape=True),
+        )
+        stmt = (
+            select(Track.room_ref_id, func.count())
+            .where(Track.room_ref_id.in_(room_ids), ~is_egress)
+            .group_by(Track.room_ref_id)
+        )
+
+        try:
+            session_factory = get_session_factory()
+            async with session_factory() as session:
+                rows = (await session.execute(stmt)).all()
+            return {room_id: count for room_id, count in rows if room_id is not None}
+        except Exception:
+            logger.exception("Failed to count tracks for rooms")
+            return None
 
     async def get_track_by_id(self, track_id: str) -> Track | None:
         session_factory = get_session_factory()

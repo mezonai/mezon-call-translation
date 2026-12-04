@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { getRooms, getRoomStatisticsById } from '../services/api';
+import { getRooms } from '../services/api';
 import { formatDate, formatCallDuration } from '../utils/datetime';
 import { getStatusBadge, getSummaryBadge } from '../utils/display';
 import { countParticipants } from '../utils/participants';
@@ -25,12 +25,8 @@ const SKELETON_ROWS = 10;
 
 const formatCount = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
-/** `undefined` means still loading, `null` means the count could not be fetched. */
-const formatTrackCount = (count) => {
-  if (count === undefined) return '… tracks';
-  if (count === null) return '— tracks';
-  return formatCount(count, 'track');
-};
+/** `null`/missing means the backend could not provide the count; never shown as 0. */
+const formatTrackCount = (count) => (typeof count === 'number' ? formatCount(count, 'track') : '— tracks');
 
 function TableSkeleton() {
   return (
@@ -76,7 +72,6 @@ const RoomList = () => {
   const [error, setError] = useState(null);
   const [currentPage, setCurrentPage] = useState(() => pageFromUrl);
   const [totalRooms, setTotalRooms] = useState(0);
-  const [trackCounts, setTrackCounts] = useState({});
   const [searchTerm, setSearchTerm] = useState(() => searchParams.get('search') || '');
   const [searchDebounced, setSearchDebounced] = useState(() => searchParams.get('search') || '');
   const [statusFilter, setStatusFilter] = useState(() => searchParams.get('status') || '');
@@ -129,28 +124,6 @@ const RoomList = () => {
   useEffect(() => {
     fetchRooms();
   }, [currentPage, statusFilter, searchDebounced, timePreset]);
-
-  // The list API has no track data, so load it per room from the statistics API.
-  // Rows render immediately; each count is filled in as its request returns.
-  useEffect(() => {
-    let cancelled = false;
-    setTrackCounts({});
-
-    rooms.forEach(async (room) => {
-      let count = null;
-      try {
-        const data = await getRoomStatisticsById(room.id);
-        count = data?.statistics?.total_tracks ?? null;
-      } catch (err) {
-        console.error(`Error fetching track count for room ${room.id}:`, err);
-      }
-      if (!cancelled) setTrackCounts((prev) => ({ ...prev, [room.id]: count }));
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [rooms]);
 
   const fetchRooms = async () => {
     try {
@@ -411,7 +384,7 @@ const RoomList = () => {
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                      {formatCount(countParticipants(room.participants), 'participant')} · {formatTrackCount(trackCounts[room.id])}
+                      {formatCount(countParticipants(room.participants), 'participant')} · {formatTrackCount(room.track_count)}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                       {formatDate(room.created_at)}
