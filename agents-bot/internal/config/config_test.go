@@ -1,0 +1,77 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestSummaryDMEnabled(t *testing.T) {
+	t.Setenv("MEZON_BOT_ID", "test-bot")
+	t.Setenv("MEZON_BOT_TOKEN", "test-secret")
+	t.Setenv("GATEWAY_PORT", "8003")
+	t.Setenv("MEETING_TIMEZONE", "Asia/Ho_Chi_Minh")
+	t.Setenv("MEETING_DETAIL_BASE_URL", "https://example.com/room")
+	for _, tc := range []struct {
+		value   string
+		want    bool
+		invalid bool
+	}{
+		{value: "", want: false}, // Empty/unset uses the default.
+		{value: "true", want: true},
+		{value: "false", want: false},
+		{value: "typo", invalid: true},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("SUMMARY_DM_ENABLED", tc.value)
+			cfg, err := FromEnv()
+			if tc.invalid {
+				if err == nil || !strings.Contains(err.Error(), "SUMMARY_DM_ENABLED") {
+					t.Fatalf("expected flag validation error, got %v", err)
+				}
+				return
+			}
+			if err != nil || cfg.SummaryDMEnabled != tc.want {
+				t.Fatalf("enabled=%v err=%v, want %v", cfg.SummaryDMEnabled, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestMeetingDetailURL(t *testing.T) {
+	t.Setenv("MEZON_BOT_ID", "test-bot")
+	t.Setenv("MEZON_BOT_TOKEN", "test-secret")
+	t.Setenv("GATEWAY_PORT", "8003")
+	t.Setenv("MEETING_TIMEZONE", "Asia/Ho_Chi_Minh")
+	for _, tc := range []struct {
+		name, enabled, url string
+		wantError          bool
+	}{
+		{name: "disabled without URL", enabled: "false"},
+		{name: "disabled ignores placeholder", enabled: "false", url: "https://<frontend-host>/room"},
+		{name: "enabled without URL", enabled: "true", wantError: true},
+		{name: "enabled blank URL", enabled: "true", url: "  ", wantError: true},
+		{name: "relative URL", enabled: "true", url: "/room", wantError: true},
+		{name: "wrong scheme", enabled: "true", url: "ftp://example.com/room", wantError: true},
+		{name: "missing hostname", enabled: "true", url: "https:///room", wantError: true},
+		{name: "valid HTTPS", enabled: "true", url: "https://example.com/room"},
+		{name: "valid HTTP", enabled: "true", url: "http://frontend.example:3000/room"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SUMMARY_DM_ENABLED", tc.enabled)
+			t.Setenv("MEETING_DETAIL_BASE_URL", tc.url)
+			cfg, err := FromEnv()
+			if tc.wantError {
+				if err == nil || !strings.Contains(err.Error(), "MEETING_DETAIL_BASE_URL") {
+					t.Fatalf("expected URL error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.MeetingDetailBaseURL != strings.TrimSpace(tc.url) {
+				t.Fatalf("unexpected URL %q", cfg.MeetingDetailBaseURL)
+			}
+		})
+	}
+}
