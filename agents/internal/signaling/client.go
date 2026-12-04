@@ -3,6 +3,7 @@ package signaling
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -21,6 +22,38 @@ type PeerLeftEvent struct {
 	MidAudio         uint32
 	MidVideo         uint32
 	MidScreen        uint32
+	MediaSlots       MediaSlots
+}
+
+type JoinedEvent struct {
+	Room       uint64
+	ICEServers []ICEServer
+	MediaPool  MediaPoolConfig
+}
+
+// SlotAssignedEvent mirrors slotAssignedMsg minus the `type` field. See that
+// struct's doc for the mezon-sfu PR #475 "fixed pool" background.
+type SlotAssignedEvent struct {
+	Slot         uint32
+	Generation   uint64
+	PeerID       uint64
+	UserID       int64
+	MidAudio     uint32
+	MidVideo     uint32
+	MidScreen    uint32
+	AudioActive  bool
+	VideoActive  bool
+	ScreenActive bool
+	Kind         MediaKind
+	Mid          uint32
+	Active       bool
+}
+
+// SlotReleasedEvent mirrors slotReleasedMsg minus the `type` field.
+type SlotReleasedEvent struct {
+	Slot       uint32
+	Generation uint64
+	Kind       MediaKind
 }
 
 // Callbacks lets the caller (rtcagent) react to server messages without this
@@ -28,7 +61,7 @@ type PeerLeftEvent struct {
 // loop goroutine (see Client.Run) -- never concurrently.
 type Callbacks struct {
 	// OnJoined fires once, right after `joined`, before any offer.
-	OnJoined func(room uint64, iceServers []ICEServer)
+	OnJoined func(ev JoinedEvent)
 	// OnOffer must set the remote description, build+set the local answer,
 	// and return the answer SDP to send back. Called for the initial offer
 	// and every renegotiate.
@@ -38,6 +71,10 @@ type Callbacks struct {
 	OnPeerLeft     func(ev PeerLeftEvent)
 	OnPeerUpdated  func(peer Member)
 	OnRoomMessage  func(message RoomMessage, userID string)
+	// OnSlotAssigned/OnSlotReleased carry both legacy fixed-pool messages
+	// (Kind empty) and decoupled messages (Kind set).
+	OnSlotAssigned func(ev SlotAssignedEvent)
+	OnSlotReleased func(ev SlotReleasedEvent)
 }
 
 // Client is a single-use WS signaling session. mezon-sfu treats a WS
@@ -51,19 +88,13 @@ type Client struct {
 	conn *websocket.Conn
 	cb   Callbacks
 
-	// writeMu serializes all writes to conn. Until send_message, every write
-	// happened on the single Run read-loop goroutine (pong/answer), so no
-	// lock was needed. SendRoomMessage is called from a different goroutine
-	// (cmd/agent's SSE agent-request handler), and gorilla/websocket allows
-	// only one concurrent writer -- without this the two can interleave and
-	// corrupt a frame.
+	// writeMu serializes writes to conn; gorilla/websocket permits only one
+	// concurrent writer.
 	writeMu sync.Mutex
 }
 
-// Dial connects and completes the join handshake up through the first
-// `room_snapshot` (i.e. steps 3-6 of mezon-sfu-migration-checklist.md C.2).
-// cb must be fully populated before calling Dial since OnOffer/OnJoined can
-// fire before Dial returns.
+// Dial connects and sends join. Run processes the handshake and callbacks;
+// a successful Dial alone does not mean the SFU accepted the join.
 func Dial(ctx context.Context, wsURL, token string, role string, cb Callbacks) (*Client, error) {
 	// 5s: guards against mezon-sfu/network being slow, not genuinely
 	// necessary work -- a local WS handshake normally completes in well
@@ -81,7 +112,7 @@ func Dial(ctx context.Context, wsURL, token string, role string, cb Callbacks) (
 
 	c := &Client{conn: conn, cb: cb}
 
-	join := joinMsg{Type: "join", Token: token, Role: role}
+	join := newJoinMsg(token, role)
 	if err := c.send(join); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("signaling: send join: %w", err)
@@ -93,9 +124,14 @@ func Dial(ctx context.Context, wsURL, token string, role string, cb Callbacks) (
 // Run blocks reading and dispatching server messages until the connection
 // closes or ctx is cancelled. It returns the terminal error, if any.
 func (c *Client) Run(ctx context.Context) error {
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
-		<-ctx.Done()
-		_ = c.conn.Close()
+		select {
+		case <-ctx.Done():
+			_ = c.conn.Close()
+		case <-done:
+		}
 	}()
 
 	for {
@@ -114,6 +150,10 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 
 		if err := c.dispatch(msgType, raw); err != nil {
+			var serverErr *ServerError
+			if errors.As(err, &serverErr) && serverErr.Permanent() {
+				return err
+			}
 			logging.L.Error("signaling: handler error", append(logging.ErrAttrs(err), "type", msgType)...)
 		}
 	}
@@ -127,7 +167,17 @@ func (c *Client) dispatch(msgType string, raw []byte) error {
 			return fmt.Errorf("decode joined: %w", err)
 		}
 		if c.cb.OnJoined != nil {
-			c.cb.OnJoined(m.Room, m.ICEServers)
+			c.cb.OnJoined(JoinedEvent{
+				Room:       m.Room,
+				ICEServers: m.ICEServers,
+				MediaPool: MediaPoolConfig{
+					Version:        m.MediaPoolVersion,
+					Mode:           m.MediaPoolMode,
+					MaxAudioSlots:  m.MaxAudioSlots,
+					MaxCameraSlots: m.MaxCameraSlots,
+					MaxScreenSlots: m.MaxScreenSlots,
+				},
+			})
 		}
 
 	case "offer":
@@ -178,6 +228,7 @@ func (c *Client) dispatch(msgType string, raw []byte) error {
 				MidAudio:         m.MidAudio,
 				MidVideo:         m.MidVideo,
 				MidScreen:        m.MidScreen,
+				MediaSlots:       m.MediaSlots,
 			})
 		}
 
@@ -188,6 +239,38 @@ func (c *Client) dispatch(msgType string, raw []byte) error {
 		}
 		if c.cb.OnPeerUpdated != nil {
 			c.cb.OnPeerUpdated(m.Peer)
+		}
+
+	case "slot_assigned":
+		var m slotAssignedMsg
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return fmt.Errorf("decode slot_assigned: %w", err)
+		}
+		if c.cb.OnSlotAssigned != nil {
+			c.cb.OnSlotAssigned(SlotAssignedEvent{
+				Slot:         m.Slot,
+				Generation:   m.Generation,
+				PeerID:       m.PeerID,
+				UserID:       m.UserID,
+				MidAudio:     m.MidAudio,
+				MidVideo:     m.MidVideo,
+				MidScreen:    m.MidScreen,
+				AudioActive:  m.AudioActive,
+				VideoActive:  m.VideoActive,
+				ScreenActive: m.ScreenActive,
+				Kind:         m.Kind,
+				Mid:          m.Mid,
+				Active:       m.Active,
+			})
+		}
+
+	case "slot_released":
+		var m slotReleasedMsg
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return fmt.Errorf("decode slot_released: %w", err)
+		}
+		if c.cb.OnSlotReleased != nil {
+			c.cb.OnSlotReleased(SlotReleasedEvent{Slot: m.Slot, Generation: m.Generation, Kind: m.Kind})
 		}
 
 	case "ping":
@@ -205,16 +288,11 @@ func (c *Client) dispatch(msgType string, raw []byte) error {
 		if err := json.Unmarshal(raw, &m); err != nil {
 			return fmt.Errorf("decode error message: %w", err)
 		}
-		return fmt.Errorf("server error: %s", m.Message)
+		return &ServerError{Message: m.Message}
 
 	case "role_changed", "visibility_changed", "mute_changed", "screen_share_changed":
 		// Acks for our own state-changing messages; not used by the
 		// record-only (audience) path yet. Logged for observability.
-		logging.L.Info("signaling: ack", "type", msgType)
-
-	case "message_sent":
-		// Ack for our own SendRoomMessage; no request-id correlation, so
-		// nothing actionable -- logged for observability only.
 		logging.L.Info("signaling: ack", "type", msgType)
 
 	case "room_message":
@@ -243,27 +321,14 @@ func (c *Client) send(v any) error {
 	return c.conn.WriteJSON(v)
 }
 
-// SendRoomMessage posts a chat message into the room as this peer (mezon-sfu
-// wireTypeSendMessage). msg is JSON-encoded into the frame's `message`
-// string -- the SFU treats that as an opaque blob and just relays it, and
-// the receiving side decodes it back into a RoomMessage (see the
-// "room_message" case in dispatch), so this must stay symmetric with that.
-//
-// Best-effort: the SFU broadcasts it to other peers and acks with
-// `message_sent`, but there's no per-message result on the wire, so a
-// success here only means the frame was written -- a later `error`
-// "must_join_room_first" (peer not fully joined yet) or "invalid_message"
-// only shows up as a logged handler error in Run's loop.
-//
-// Safe to call from any goroutine (see writeMu). Rejects an empty or
-// over-long message locally rather than after a WS round-trip.
-func (c *Client) SendRoomMessage(msg RoomMessage) error {
-	frame, err := encodeSendMessageFrame(msg)
-	if err != nil {
-		return err
-	}
-	if err := c.send(frame); err != nil {
-		return fmt.Errorf("signaling: send room message: %w", err)
+// SetMute sends the speaker's microphone state. mezon-sfu starts every
+// session muted; decoupled rooms forward audio only from unmuted active
+// speakers. Deliberately omit mute_revision: once a client starts sending
+// revisions, every later mute message must carry a monotonically increasing
+// value or the SFU rejects it as stale.
+func (c *Client) SetMute(isMute bool) error {
+	if err := c.send(muteMsg{Type: "mute", IsMute: isMute}); err != nil {
+		return fmt.Errorf("signaling: set mute: %w", err)
 	}
 	return nil
 }

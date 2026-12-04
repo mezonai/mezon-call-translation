@@ -5,6 +5,27 @@ import (
 	"testing"
 )
 
+// Dial sends newJoinMsg for every role; decoupled rooms reject a join
+// without media_pool_version 1.
+func TestJoinAlwaysAdvertisesMediaPoolVersion(t *testing.T) {
+	for _, role := range []string{"speaker", "audience", ""} {
+		raw, err := json.Marshal(newJoinMsg("token", role))
+		if err != nil {
+			t.Fatalf("marshal join: %v", err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("decode join: %v", err)
+		}
+		if got["type"] != "join" || got["token"] != "token" {
+			t.Fatalf("role %q: join = %v", role, got)
+		}
+		if got["media_pool_version"] != float64(1) {
+			t.Fatalf("role %q: media_pool_version = %v, want 1", role, got["media_pool_version"])
+		}
+	}
+}
+
 // These payloads are copied verbatim from mezon-sfu's actual snprintf format
 // strings (src/protocol/signaling/signaling.c), not hand-guessed -- this is
 // what caught the 2026-08-19 bug where `room`/`user_id` are sent quoted
@@ -23,6 +44,19 @@ func TestDecodeJoined(t *testing.T) {
 	}
 	if len(m.ICEServers) != 1 || m.ICEServers[0].URLs != "stun:127.0.0.1:3478" {
 		t.Errorf("ICEServers = %+v", m.ICEServers)
+	}
+}
+
+func TestDecodeJoinedDecoupled(t *testing.T) {
+	raw := []byte(`{"type":"joined","room":"1","iceServers":[],"media_pool_version":1,` +
+		`"media_pool_mode":"decoupled","max_audio_slots":6,"max_camera_slots":4,"max_screen_slots":2}`)
+	var m joinedMsg
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("decode joined: %v", err)
+	}
+	if m.MediaPoolVersion != 1 || m.MediaPoolMode != MediaPoolModeDecoupled ||
+		m.MaxAudioSlots != 6 || m.MaxCameraSlots != 4 || m.MaxScreenSlots != 2 {
+		t.Fatalf("decoupled joined fields = %+v", m)
 	}
 }
 
@@ -80,6 +114,30 @@ func TestDecodeRoomSnapshot(t *testing.T) {
 	}
 }
 
+// TestDecodeRoomSnapshotWithSlotInfo covers the fixed-pool fields
+// (mezon-sfu PR #475): slot/assignment_generation are bare numbers, siblings
+// of mid_audio/video/screen, present on room_snapshot's members even though
+// TestDecodeRoomSnapshot's payload (the non-fixed-pool shape, where
+// mezon-sfu still sends assignment_generation:0 per membership_recipient_valid's
+// sentinel) predates PR #475 and deliberately omits them to check the zero
+// default still decodes safely.
+func TestDecodeRoomSnapshotWithSlotInfo(t *testing.T) {
+	raw := []byte(`{"type":"room_snapshot","room":"1","self_peer_id":2,"participant_count":1,` +
+		`"members":[{"peer_id":3,"user_id":"999001","metadata":"","role":"speaker",` +
+		`"ufrag":"abc","mid_audio":9,"mid_video":10,"mid_screen":11,"slot":2,"assignment_generation":7}]}`)
+	var m roomSnapshotMsg
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("decode room_snapshot: %v", err)
+	}
+	if len(m.Members) != 1 {
+		t.Fatalf("Members = %+v", m.Members)
+	}
+	got := m.Members[0]
+	if got.Slot != 2 || got.AssignmentGeneration != 7 {
+		t.Errorf("Members[0] slot/assignment_generation = %d/%d, want 2/7", got.Slot, got.AssignmentGeneration)
+	}
+}
+
 func TestDecodePeerJoined(t *testing.T) {
 	raw := []byte(`{"type":"peer_joined","participant_count":2,"peer":{"peer_id":3,"user_id":"999001",` +
 		`"metadata":"  Linh Trần  ","role":"speaker","ufrag":"abc","mid_audio":3,"mid_video":4,"mid_screen":5}}`)
@@ -96,6 +154,59 @@ func TestDecodePeerJoined(t *testing.T) {
 	}
 }
 
+// Payload copied verbatim from mezon-sfu's flush_slot_events snprintf
+// format (src/protocol/signaling/signaling.c), same rationale as this
+// file's other decode tests: peer_id/mid_audio/mid_video/mid_screen are
+// bare numbers, user_id is quoted.
+func TestDecodeSlotAssigned(t *testing.T) {
+	raw := []byte(`{"type":"slot_assigned","slot":2,"generation":7,"peer_id":10,"user_id":"999001",` +
+		`"mid_audio":9,"mid_video":10,"mid_screen":11,"audio_active":true,"video_active":false,"screen_active":false}`)
+	var m slotAssignedMsg
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("decode slot_assigned: %v", err)
+	}
+	want := slotAssignedMsg{
+		Type: "slot_assigned", Slot: 2, Generation: 7, PeerID: 10, UserID: 999001,
+		MidAudio: 9, MidVideo: 10, MidScreen: 11, AudioActive: true,
+	}
+	if m != want {
+		t.Errorf("m = %+v, want %+v", m, want)
+	}
+}
+
+func TestDecodeSlotReleased(t *testing.T) {
+	raw := []byte(`{"type":"slot_released","slot":2,"generation":7}`)
+	var m slotReleasedMsg
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("decode slot_released: %v", err)
+	}
+	if m.Slot != 2 || m.Generation != 7 {
+		t.Errorf("m = %+v", m)
+	}
+}
+
+func TestDecodeDecoupledSlotMessages(t *testing.T) {
+	assignedRaw := []byte(`{"type":"slot_assigned","kind":"audio","slot":0,"generation":12,"mid":3,` +
+		`"peer_id":26,"user_id":"1789645245634318336","active":true}`)
+	var assigned slotAssignedMsg
+	if err := json.Unmarshal(assignedRaw, &assigned); err != nil {
+		t.Fatalf("decode slot_assigned: %v", err)
+	}
+	if assigned.Kind != MediaKindAudio || assigned.Mid != 3 || !assigned.Active ||
+		assigned.PeerID != 26 || assigned.UserID != 1789645245634318336 {
+		t.Fatalf("assigned = %+v", assigned)
+	}
+
+	releasedRaw := []byte(`{"type":"slot_released","kind":"audio","slot":0,"generation":12}`)
+	var released slotReleasedMsg
+	if err := json.Unmarshal(releasedRaw, &released); err != nil {
+		t.Fatalf("decode slot_released: %v", err)
+	}
+	if released.Kind != MediaKindAudio || released.Slot != 0 || released.Generation != 12 {
+		t.Fatalf("released = %+v", released)
+	}
+}
+
 func TestDecodePeerLeft(t *testing.T) {
 	raw := []byte(`{"type":"peer_left","participant_count":1,"ufrag":"abc","user_id":"999001",` +
 		`"peer_id":3,"mid_audio":3,"mid_video":4,"mid_screen":5}`)
@@ -108,51 +219,28 @@ func TestDecodePeerLeft(t *testing.T) {
 	}
 }
 
-// TestEncodeSendMessageFrame locks down the send_message wire shape: the
-// outer frame is {"type":"send_message","message":"<string>"} and that
-// string is itself a JSON RoomMessage the receiving side decodes back --
-// keep symmetric with the "room_message" dispatch case.
-func TestEncodeSendMessageFrame(t *testing.T) {
-	frame, err := encodeSendMessageFrame(RoomMessage{
-		ID:        "900000001",
-		Name:      "KOMU Agent",
-		Avatar:    "https://cdn.example/komu.png",
-		Timestamp: 1757486400000,
-		Content:   "  hello room  ",
-	})
-	if err != nil {
-		t.Fatalf("encode: %v", err)
+func TestDecodeDecoupledMemberAndPeerLeft(t *testing.T) {
+	raw := []byte(`{"type":"room_snapshot","self_peer_id":2,"participant_count":2,"members":[{` +
+		`"peer_id":25,"user_id":"1782991817428439040","metadata":"A","role":"speaker","is_mute":true,` +
+		`"camera_requested":false,"camera_active":false,"screen_requested":true,"screen_active":true,` +
+		`"ufrag":"1ojr","media_slots":{"audio":null,"camera":null,"screen":{"slot":0,"generation":3,"mid":15}}}]}`)
+	var snapshot roomSnapshotMsg
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatalf("decode room_snapshot: %v", err)
 	}
-	if frame.Type != "send_message" {
-		t.Errorf("Type = %q, want send_message", frame.Type)
+	m := snapshot.Members[0]
+	if !m.IsMute || !m.ScreenRequested || !m.ScreenActive || m.MediaSlots.Screen == nil || m.MediaSlots.Screen.Mid != 15 {
+		t.Fatalf("member = %+v", m)
 	}
 
-	var inner RoomMessage
-	if err := json.Unmarshal([]byte(frame.Message), &inner); err != nil {
-		t.Fatalf("message field is not a JSON RoomMessage: %v (%q)", err, frame.Message)
+	leftRaw := []byte(`{"type":"peer_left","participant_count":1,"peer_id":25,"user_id":"1782991817428439040",` +
+		`"media_slots":{"audio":{"slot":1,"generation":8,"mid":4},"camera":null,"screen":null}}`)
+	var left peerLeftMsg
+	if err := json.Unmarshal(leftRaw, &left); err != nil {
+		t.Fatalf("decode peer_left: %v", err)
 	}
-	want := RoomMessage{
-		ID:        "900000001",
-		Name:      "KOMU Agent",
-		Avatar:    "https://cdn.example/komu.png",
-		Timestamp: 1757486400000,
-		Content:   "hello room", // trimmed
-	}
-	if inner != want {
-		t.Errorf("decoded inner = %+v, want %+v", inner, want)
-	}
-}
-
-func TestEncodeSendMessageFrameRejects(t *testing.T) {
-	if _, err := encodeSendMessageFrame(RoomMessage{Content: "   "}); err == nil {
-		t.Error("empty content: want error, got nil")
-	}
-	big := make([]byte, maxRoomMessageBytes+1)
-	for i := range big {
-		big[i] = 'a'
-	}
-	if _, err := encodeSendMessageFrame(RoomMessage{Content: string(big)}); err == nil {
-		t.Error("over-long content: want error, got nil")
+	if left.MediaSlots.Audio == nil || left.MediaSlots.Audio.Generation != 8 {
+		t.Fatalf("peer_left = %+v", left)
 	}
 }
 
