@@ -94,7 +94,12 @@ func (g *Gateway) Run(ctx context.Context) error {
 	logging.L.Info("agents-bot: logged in", "client_id", g.client.ClientID)
 	logging.L.Info("agents-bot: clans cached", "count", g.client.Clans.Size())
 	g.accountAPI = newAccountAPI(g.client)
-	go g.runSummaryNotifier(ctx)
+	if g.cfg.SummaryDMEnabled {
+		logging.L.Info("agents-bot: summary DMs enabled")
+		go g.runSummaryNotifier(ctx)
+	} else {
+		logging.L.Info("agents-bot: summary DMs disabled")
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", g.handleHealthz)

@@ -35,6 +35,7 @@ type Config struct {
 	MezonSystemAPIURL    string
 	MeetingDetailBaseURL string
 	MeetingTimezone      string
+	SummaryDMEnabled     bool
 }
 
 func FromEnv() (Config, error) {
@@ -66,6 +67,11 @@ func FromEnv() (Config, error) {
 		return Config{}, fmt.Errorf("config: invalid GATEWAY_PORT: %w", err)
 	}
 	cfg.GatewayPort = port
+	enabled, err := strconv.ParseBool(getEnv("SUMMARY_DM_ENABLED", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: invalid SUMMARY_DM_ENABLED: %w", err)
+	}
+	cfg.SummaryDMEnabled = enabled
 	if _, err := time.LoadLocation(cfg.MeetingTimezone); err != nil {
 		return Config{}, fmt.Errorf("config: invalid MEETING_TIMEZONE: %w", err)
 	}
