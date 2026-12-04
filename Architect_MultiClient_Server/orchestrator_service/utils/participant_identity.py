@@ -63,6 +63,35 @@ def decode_aliases(text: str, username_to_id: dict[str, str]) -> str:
         text = text.replace(alias, real_id)
     return text
 
+TITLE_MAX_LENGTH = 120
+
+
+def sanitize_title(title: str | None, id_to_username: dict[str, str] | None = None) -> str | None:
+    try:
+        if not title:
+            return None
+
+        mapping = id_to_username or {}
+
+        def _replace_bracket(match: re.Match[str]) -> str:
+            inner = match.group(1).strip()
+            return mapping.get(inner, inner)
+
+        cleaned = re.sub(r"\[([^\]]*)\]", _replace_bracket, title)
+        cleaned = " ".join(cleaned.split())
+
+        if len(cleaned) > TITLE_MAX_LENGTH:
+            cut = cleaned[:TITLE_MAX_LENGTH]
+            if " " in cut:
+                cut = cut.rsplit(" ", 1)[0]
+            cleaned = cut.rstrip(" ,.;:-") + "\u2026"
+
+        return cleaned or None
+    except Exception:
+        logger.warning("Failed to sanitize room title, dropping it", exc_info=True)
+        return None
+
+
 def sanitize_and_decode_list(items: list[str], username_to_id: dict[str, str], require_brackets: bool = False) -> list[str]:
     if not items:
         return []

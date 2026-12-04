@@ -59,15 +59,18 @@ class RoomService:
             total = await self.pg_transcript_repo.count_rooms_by_user(auth.user_id, status, search, from_utc, to_utc)
 
         room_ids = [room.id for room in rooms]
-        summary_by_room = await self.pg_summary_repo.get_summary_done_by_room_ids(room_ids)
+        summary_by_room = await self.pg_summary_repo.get_summary_status_and_title_by_room_ids(room_ids)
 
-        items = [
-            {
-                **self._serialize_room(room),
-                "summary_done": summary_by_room.get(room.id, False),
-            }
-            for room in rooms
-        ]
+        items = []
+        for room in rooms:
+            summary_done, title = summary_by_room.get(room.id, (False, None))
+            items.append(
+                {
+                    **self._serialize_room(room),
+                    "summary_done": summary_done,
+                    "title": title,
+                }
+            )
         return items, total
 
     # TODO: Use `Any` type because the return value has a tuple of complex types (call _serialize_room())
