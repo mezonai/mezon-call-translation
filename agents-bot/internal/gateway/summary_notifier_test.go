@@ -44,7 +44,7 @@ func exampleMeetingContent() *MeetingContent {
 func TestMeetingEmbed(t *testing.T) {
 	content := exampleMeetingContent()
 	card := content.Embed[0]
-	if card.Title != "BẢN TÓM TẮT CUỘC HỘI THOẠI" || card.Author.Name != "TÓM TẮT CUỘC HỘI THOẠI #9239 (🔊 Ngô Quyền)" {
+	if card.Title != "BẢN TÓM TẮT CUỘC HỘI THOẠI" {
 		t.Fatalf("card=%+v", card)
 	}
 	if card.Description != "Thursday, Nov 26, 2026, 05:04 PM - 05:09 PM" {
@@ -52,10 +52,10 @@ func TestMeetingEmbed(t *testing.T) {
 	}
 	want := []EmbedField{
 		{Name: "Người tham gia", Value: "Cuộc họp có 2 người tham gia, diễn ra trong 5.40 phút.\n- Tina: 2.70 phút (50.00%).\n- Silent attendee: 0.00 phút (0.00%)."},
-		{Name: "Nội dung cuộc hội thoại", Value: "Context\nHoàng, Huy và Tâm trao đổi."},
-		{Name: "Xem chi tiết:", Value: card.Author.URL},
+		{Name: "Nội dung cuộc hội thoại", Value: "Hoàng, Huy và Tâm trao đổi."},
+		{Name: "Xem chi tiết:", Value: "https://mezon.ai/developers/transcript-calls/room-1"},
 	}
-	if !reflect.DeepEqual(card.Fields, want) || card.Author.URL != "https://mezon.ai/developers/transcript-calls/room-1" {
+	if !reflect.DeepEqual(card.Fields, want) {
 		t.Fatalf("fields=%+v", card.Fields)
 	}
 	encoded, err := encodeMeetingContent(content)
@@ -65,13 +65,20 @@ func TestMeetingEmbed(t *testing.T) {
 	if strings.Contains(string(encoded), "Key Discussions") || strings.Contains(string(encoded), "Must not appear") || strings.Contains(string(encoded), "BẢN DANH SÁCH") {
 		t.Fatal(string(encoded))
 	}
+	var payload map[string][]map[string]any
+	if err := json.Unmarshal(encoded, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := payload["embed"][0]["author"]; exists {
+		t.Fatal("author heading still serialized")
+	}
 }
 
 func TestContextExtraction(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
-		{`Context\nHello\n\nKey Discussions\nHidden`, "Context\nHello"},
-		{"**Context**\r\nHello\r\n\r\n## Key Discussions\r\nHidden", "Context\nHello"},
-		{"Hello mentions Key Discussions in a sentence.", "Context\nHello mentions Key Discussions in a sentence."},
+		{`Context\nHello\n\nKey Discussions\nHidden`, "Hello"},
+		{"**Context**\r\nHello\r\n\r\n## Key Discussions\r\nHidden", "Hello"},
+		{"Hello mentions Key Discussions in a sentence.", "Hello mentions Key Discussions in a sentence."},
 		{"Key Discussions\nHidden", ""}, {"Context\n\nKey Discussions\nHidden", ""}, {"", ""},
 	} {
 		if got := summaryContext(tc.input); got != tc.want {
@@ -98,7 +105,7 @@ func TestEmbedTruncation(t *testing.T) {
 	if err := json.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Embed[0].Author.URL != content.Embed[0].Author.URL || decoded.Embed[0].Fields[2] != content.Embed[0].Fields[2] {
+	if decoded.Embed[0].Fields[2] != content.Embed[0].Fields[2] {
 		t.Fatal("detail links lost")
 	}
 	if content.Embed[0].Fields[1].Value != text {

@@ -38,7 +38,7 @@ func encodeMeetingContent(content *MeetingContent) ([]byte, error) {
 		return encoded, nil
 	}
 
-	// Shorten Context only, preserving author URL, statistics and detail link.
+	// Shorten the summary paragraph only, preserving statistics and detail link.
 	original := []rune(card.Fields[1].Value)
 	left, right, best := 0, len(original), -1
 	for left <= right {

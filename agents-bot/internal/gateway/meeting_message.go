@@ -24,14 +24,8 @@ type MeetingContent struct {
 
 type MeetingEmbed struct {
 	Title       string       `json:"title"`
-	Author      EmbedAuthor  `json:"author"`
 	Description string       `json:"description,omitempty"`
 	Fields      []EmbedField `json:"fields"`
-}
-
-type EmbedAuthor struct {
-	Name string `json:"name"`
-	URL  string `json:"url,omitempty"`
 }
 
 type EmbedField struct {
@@ -72,11 +66,6 @@ func buildSummaryContent(data MeetingMessageData) *MeetingContent {
 	}
 	embed := MeetingEmbed{
 		Title: "BẢN TÓM TẮT CUỘC HỘI THOẠI",
-		Author: EmbedAuthor{
-			// Temporary display placeholders, not values returned by orchestrator.
-			Name: "TÓM TẮT CUỘC HỘI THOẠI #1111 (🔊 2222 Room)",
-			URL:  strings.TrimSpace(data.DetailURL),
-		},
 	}
 	start, startErr := time.Parse(time.RFC3339Nano, summary.CreatedAt)
 	end, endErr := time.Parse(time.RFC3339Nano, summary.FinalizedAt)
@@ -152,5 +141,5 @@ func summaryContext(text string) string {
 	if body == "" {
 		return ""
 	}
-	return "Context\n" + body
+	return body
 }

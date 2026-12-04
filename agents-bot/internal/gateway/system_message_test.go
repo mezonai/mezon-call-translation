@@ -36,7 +36,7 @@ func TestSendSystemMessageProtobufHTTP(t *testing.T) {
 		var content MeetingContent
 		if err := json.Unmarshal([]byte(body.Content), &content); err != nil || len(content.Embed) != 1 {
 			t.Errorf("missing embed in protobuf content: %s err=%v", body.Content, err)
-		} else if content.Embed[0].Author.URL != "https://mezon.ai/developers/transcript-calls/room-1" || len(content.Embed[0].Fields) != 3 {
+		} else if len(content.Embed[0].Fields) != 3 || content.Embed[0].Fields[2].Value != "https://mezon.ai/developers/transcript-calls/room-1" {
 			t.Errorf("unexpected card: %+v", content.Embed[0])
 		}
 
