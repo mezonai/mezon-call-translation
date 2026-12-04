@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 	_ "time/tzdata"
 )
@@ -35,6 +36,7 @@ type Config struct {
 	MezonSystemAPIURL    string
 	MeetingDetailBaseURL string
 	MeetingTimezone      string
+	SummaryDMEnabled     bool
 }
 
 func FromEnv() (Config, error) {
@@ -47,7 +49,7 @@ func FromEnv() (Config, error) {
 		OrchestratorBaseURL:  getEnv("ORCHESTRATOR_BASE_URL", "http://localhost:8002"),
 		InternalAPISecret:    getEnv("INTERNAL_API_SECRET", ""),
 		MezonSystemAPIURL:    getEnv("MEZON_SYSTEM_API_URL", "http://127.0.0.1:7350"),
-		MeetingDetailBaseURL: getEnv("MEETING_DETAIL_BASE_URL", "https://mezon.ai/developers/transcript-calls"),
+		MeetingDetailBaseURL: strings.TrimSpace(getEnv("MEETING_DETAIL_BASE_URL", "")),
 		MeetingTimezone:      getEnv("MEETING_TIMEZONE", "Asia/Ho_Chi_Minh"),
 	}
 
@@ -66,12 +68,22 @@ func FromEnv() (Config, error) {
 		return Config{}, fmt.Errorf("config: invalid GATEWAY_PORT: %w", err)
 	}
 	cfg.GatewayPort = port
+	enabled, err := strconv.ParseBool(getEnv("SUMMARY_DM_ENABLED", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: invalid SUMMARY_DM_ENABLED: %w", err)
+	}
+	cfg.SummaryDMEnabled = enabled
 	if _, err := time.LoadLocation(cfg.MeetingTimezone); err != nil {
 		return Config{}, fmt.Errorf("config: invalid MEETING_TIMEZONE: %w", err)
 	}
-	detailURL, err := url.Parse(cfg.MeetingDetailBaseURL)
-	if err != nil || detailURL.Host == "" || (detailURL.Scheme != "http" && detailURL.Scheme != "https") || detailURL.RawQuery != "" || detailURL.Fragment != "" {
-		return Config{}, fmt.Errorf("config: MEETING_DETAIL_BASE_URL must be an absolute HTTP(S) URL without query or fragment")
+	if cfg.SummaryDMEnabled {
+		if cfg.MeetingDetailBaseURL == "" {
+			return Config{}, fmt.Errorf("config: MEETING_DETAIL_BASE_URL is required when SUMMARY_DM_ENABLED=true")
+		}
+		detailURL, err := url.Parse(cfg.MeetingDetailBaseURL)
+		if err != nil || detailURL.Hostname() == "" || (detailURL.Scheme != "http" && detailURL.Scheme != "https") {
+			return Config{}, fmt.Errorf("config: MEETING_DETAIL_BASE_URL must be an HTTP(S) URL with a hostname")
+		}
 	}
 
 	return cfg, nil
