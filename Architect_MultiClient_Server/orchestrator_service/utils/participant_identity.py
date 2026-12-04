@@ -12,6 +12,32 @@ from orchestrator_service.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+# Identity prefix of the LiveKit Egress recorder bot; it is not a real participant.
+EGRESS_IDENTITY_PREFIX = "EG_"
+
+
+def is_egress_identity(participant_identity: str | None) -> bool:
+    return bool(participant_identity) and str(participant_identity).startswith(EGRESS_IDENTITY_PREFIX)
+
+
+def count_participants(participants: object) -> int:
+    """Number of unique real participants in a room's `participants` JSONB value.
+
+    Skips entries without an identity and egress bots (EG_...). Anything that is
+    not a list (e.g. NULL) counts as 0.
+    """
+    if not isinstance(participants, list):
+        return 0
+
+    identities = {
+        str(identity)
+        for p in participants
+        if isinstance(p, dict)
+        and (identity := p.get("participant_identity"))
+        and not is_egress_identity(identity)
+    }
+    return len(identities)
+
 
 def parse_participant_identity(participant_identity: str) -> str:
     """

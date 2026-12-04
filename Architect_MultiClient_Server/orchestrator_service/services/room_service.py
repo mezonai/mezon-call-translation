@@ -13,9 +13,9 @@ from orchestrator_service.services.postgresql.pg_summary_repository import (
 from orchestrator_service.services.postgresql.pg_transcript_repository import (
     PgTranscriptRepository,
     get_pg_transcript_repository,
-    is_egress_track,
 )
 from orchestrator_service.utils.logger import get_logger
+from orchestrator_service.utils.participant_identity import count_participants
 from orchestrator_service.utils.time_convert import convert_to_iso_8601
 
 logger = get_logger(__name__)
@@ -67,6 +67,8 @@ class RoomService:
             {
                 **self._serialize_room(room),
                 "summary_done": summary_by_room.get(room.id, False),
+                # Counted from the participants already loaded with the room: no extra query.
+                "participant_count": count_participants(room.participants),
                 # None = count unavailable (query failed), not "no tracks"
                 "track_count": None if track_counts is None else track_counts.get(room.id, 0),
             }
@@ -97,9 +99,7 @@ class RoomService:
                 raise HTTPException(status_code=403, detail="You don't have access to this room")
 
         summary, room = await self.pg_summary_repo.get_summary_by_room_id(room_id)
-        all_tracks = await self.pg_transcript_repo.get_tracks_by_room(room_id)
-        # Same rule as the room list's track_count, so both screens match.
-        tracks = [t for t in all_tracks if not is_egress_track(t)]
+        tracks = await self.pg_transcript_repo.get_tracks_by_room(room_id)
         if not room:
             raise HTTPException(status_code=404, detail=f"Room with ID '{room_id}' not found")
 
@@ -115,6 +115,7 @@ class RoomService:
             "room_id": room.id,
             "room_name": room.room_name,
             "status": room.status,
+            "participant_count": count_participants(room.participants),
             "total_tracks": total_tracks,
             "completed_tracks": completed_tracks,
             "remaining_tracks": total_tracks - completed_tracks,

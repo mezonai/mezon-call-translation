@@ -26,17 +26,6 @@ _T = TypeVar("_T")
 
 logger = get_logger(__name__)
 
-# LiveKit Egress prefix. Tracks marked with it are left out of track counts
-# (room list and room statistics), so both screens always show the same number.
-EGRESS_PREFIX = "EG_"
-
-
-def is_egress_track(track: Track) -> bool:
-    """Python counterpart of the SQL filter in get_track_counts_by_room_ids()."""
-    return (track.id or "").startswith(EGRESS_PREFIX) or (track.participant_identity or "").startswith(
-        EGRESS_PREFIX
-    )
-
 
 class PgTranscriptRepository:
     """PostgreSQL-backed transcript repository. Drop-in for MongoDBService."""
@@ -231,21 +220,16 @@ class PgTranscriptRepository:
     async def get_track_counts_by_room_ids(self, room_ids: list[uuid.UUID]) -> dict[uuid.UUID, int] | None:
         """Number of tracks per room, in one query for a whole page of rooms.
 
-        Egress tracks (see is_egress_track) are not counted.
+        Counts every track, same as total_tracks in get_room_statistics().
         Rooms without tracks are absent from the result (callers treat them as 0).
         Returns None on failure so callers can tell "unknown" apart from "no tracks".
         """
         if not room_ids:
             return {}
 
-        # COALESCE: a NULL participant_identity must not turn the NOT(...) into NULL and drop the row.
-        is_egress = or_(
-            Track.id.startswith(EGRESS_PREFIX, autoescape=True),
-            func.coalesce(Track.participant_identity, "").startswith(EGRESS_PREFIX, autoescape=True),
-        )
         stmt = (
             select(Track.room_ref_id, func.count())
-            .where(Track.room_ref_id.in_(room_ids), ~is_egress)
+            .where(Track.room_ref_id.in_(room_ids))
             .group_by(Track.room_ref_id)
         )
 

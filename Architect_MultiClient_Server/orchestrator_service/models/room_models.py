@@ -111,6 +111,7 @@ class RoomData(BaseModel):  # type: ignore[explicit-any]
 
 class RoomListItemData(RoomData):
     summary_done: bool
+    participant_count: int = 0
     track_count: int | None = None
 
 
@@ -131,6 +132,7 @@ class RoomStatisticData(BaseModel):  # type: ignore[explicit-any]
     room_id: UUID
     room_name: str | None = None
     status: str | None = None
+    participant_count: int = 0
     total_tracks: int = 0
     completed_tracks: int = 0
     remaining_tracks: int = 0

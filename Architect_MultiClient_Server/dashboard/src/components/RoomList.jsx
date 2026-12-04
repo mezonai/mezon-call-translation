@@ -3,7 +3,6 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getRooms } from '../services/api';
 import { formatDate, formatCallDuration } from '../utils/datetime';
 import { getStatusBadge, getSummaryBadge } from '../utils/display';
-import { countParticipants } from '../utils/participants';
 import { ROOM_STATUS_FILTER_OPTIONS } from '../constants/roomStatus';
 import { TIME_RANGE_PRESET, TIME_RANGE_PRESET_OPTIONS, getTimeRangeForPreset } from '../constants/timeRange';
 
@@ -23,10 +22,9 @@ const selectClass =
 
 const SKELETON_ROWS = 10;
 
-const formatCount = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
-
-/** `null`/missing means the backend could not provide the count; never shown as 0. */
-const formatTrackCount = (count) => (typeof count === 'number' ? formatCount(count, 'track') : '— tracks');
+/** Counts come from the backend; `null`/missing means unavailable and is never shown as 0. */
+const formatCount = (count, noun) =>
+  typeof count === 'number' ? `${count} ${noun}${count === 1 ? '' : 's'}` : `— ${noun}s`;
 
 function TableSkeleton() {
   return (
@@ -384,7 +382,7 @@ const RoomList = () => {
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                      {formatCount(countParticipants(room.participants), 'participant')} · {formatTrackCount(room.track_count)}
+                      {formatCount(room.participant_count, 'participant')} · {formatCount(room.track_count, 'track')}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                       {formatDate(room.created_at)}
