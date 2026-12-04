@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 	_ "time/tzdata"
 )
@@ -48,7 +49,7 @@ func FromEnv() (Config, error) {
 		OrchestratorBaseURL:  getEnv("ORCHESTRATOR_BASE_URL", "http://localhost:8002"),
 		InternalAPISecret:    getEnv("INTERNAL_API_SECRET", ""),
 		MezonSystemAPIURL:    getEnv("MEZON_SYSTEM_API_URL", "http://127.0.0.1:7350"),
-		MeetingDetailBaseURL: getEnv("MEETING_DETAIL_BASE_URL", "https://mezon.ai/developers/transcript-calls"),
+		MeetingDetailBaseURL: strings.TrimSpace(getEnv("MEETING_DETAIL_BASE_URL", "")),
 		MeetingTimezone:      getEnv("MEETING_TIMEZONE", "Asia/Ho_Chi_Minh"),
 	}
 
@@ -75,9 +76,14 @@ func FromEnv() (Config, error) {
 	if _, err := time.LoadLocation(cfg.MeetingTimezone); err != nil {
 		return Config{}, fmt.Errorf("config: invalid MEETING_TIMEZONE: %w", err)
 	}
-	detailURL, err := url.Parse(cfg.MeetingDetailBaseURL)
-	if err != nil || detailURL.Host == "" || (detailURL.Scheme != "http" && detailURL.Scheme != "https") || detailURL.RawQuery != "" || detailURL.Fragment != "" {
-		return Config{}, fmt.Errorf("config: MEETING_DETAIL_BASE_URL must be an absolute HTTP(S) URL without query or fragment")
+	if cfg.SummaryDMEnabled {
+		if cfg.MeetingDetailBaseURL == "" {
+			return Config{}, fmt.Errorf("config: MEETING_DETAIL_BASE_URL is required when SUMMARY_DM_ENABLED=true")
+		}
+		detailURL, err := url.Parse(cfg.MeetingDetailBaseURL)
+		if err != nil || detailURL.Hostname() == "" || (detailURL.Scheme != "http" && detailURL.Scheme != "https") {
+			return Config{}, fmt.Errorf("config: MEETING_DETAIL_BASE_URL must be an HTTP(S) URL with a hostname")
+		}
 	}
 
 	return cfg, nil
