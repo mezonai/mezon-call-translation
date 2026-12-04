@@ -3,7 +3,6 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,13 +18,14 @@ import (
 func (g *Gateway) sendSummaryDM(
 	ctx context.Context,
 	participantID string,
-	summaryText string,
+	messageContent *MeetingContent,
 ) (*rtapi.ChannelMessageAck, error) {
 	if !mezon.IsValidUserID(participantID) {
 		return nil, fmt.Errorf("send summary DM: invalid participant ID %q", participantID)
 	}
-	if strings.TrimSpace(summaryText) == "" {
-		return nil, fmt.Errorf("send summary DM: summary text is empty")
+	content, err := encodeMeetingContent(messageContent)
+	if err != nil {
+		return nil, err
 	}
 	if g.client == nil || g.client.ChannelManager() == nil {
 		return nil, fmt.Errorf("send summary DM: Mezon client is unavailable")
@@ -44,11 +44,6 @@ func (g *Gateway) sendSummaryDM(
 	sessionClan, ok := g.client.Clans.Get("0")
 	if !ok || sessionClan == nil || sessionClan.SessionToken == "" {
 		return nil, fmt.Errorf("send summary DM: current Mezon session token is unavailable")
-	}
-
-	content, err := json.Marshal(map[string]string{"t": summaryText})
-	if err != nil {
-		return nil, fmt.Errorf("send summary DM: encode message content: %w", err)
 	}
 
 	return g.sendSystemMessage(ctx, sessionClan.SessionToken, &rtapi.ChannelMessageSend{

@@ -3,7 +3,6 @@ package gateway
 import (
 	"fmt"
 	"math"
-	"sort"
 	"strings"
 	"time"
 
@@ -19,13 +18,29 @@ type MeetingMessageData struct {
 	Timezone     *time.Location
 }
 
+type MeetingContent struct {
+	Embed []MeetingEmbed `json:"embed"`
+}
+
+type MeetingEmbed struct {
+	Title       string       `json:"title"`
+	Description string       `json:"description,omitempty"`
+	Fields      []EmbedField `json:"fields"`
+}
+
+type EmbedField struct {
+	Name   string `json:"name"`
+	Value  string `json:"value"`
+	Inline bool   `json:"inline"`
+}
+
 func normalizedMeetingText(text string) string {
 	return strings.TrimSpace(strings.ReplaceAll(text, `\n`, "\n"))
 }
 
-func formatSummaryText(data MeetingMessageData) string {
+func buildSummaryContent(data MeetingMessageData) *MeetingContent {
 	if data.Summary == nil {
-		return ""
+		return nil
 	}
 	summary := data.Summary
 	names := make(map[string]string, len(data.Participants))
@@ -45,12 +60,13 @@ func formatSummaryText(data MeetingMessageData) string {
 		seen[id] = true
 		ids = append(ids, id)
 	}
-	text := normalizedMeetingText(summary.SummaryData.Summary)
-	actions := formatActionItemGroups(summary.SummaryData.ActionItems, names)
-	if text == "" && actions == "" {
-		return ""
+	text := summaryContext(summary.SummaryData.Summary)
+	if text == "" {
+		return nil
 	}
-	parts := []string{"BẢN TÓM TẮT CUỘC HỘI THOẠI"}
+	embed := MeetingEmbed{
+		Title: "BẢN TÓM TẮT CUỘC HỘI THOẠI",
+	}
 	start, startErr := time.Parse(time.RFC3339Nano, summary.CreatedAt)
 	end, endErr := time.Parse(time.RFC3339Nano, summary.FinalizedAt)
 	validTimes := startErr == nil && endErr == nil && !end.Before(start)
@@ -66,7 +82,7 @@ func formatSummaryText(data MeetingMessageData) string {
 		if start.Format("2006-01-02") != end.Format("2006-01-02") {
 			endLayout = "Monday, Jan 02, 2006, 03:04 PM"
 		}
-		parts = append(parts, start.Format("Monday, Jan 02, 2006, 03:04 PM")+" - "+end.Format(endLayout))
+		embed.Description = start.Format("Monday, Jan 02, 2006, 03:04 PM") + " - " + end.Format(endLayout)
 	}
 	durations := make(map[string]float64)
 	for _, speech := range summary.SpeechDurations {
@@ -84,7 +100,7 @@ func formatSummaryText(data MeetingMessageData) string {
 	if validTimes {
 		intro += fmt.Sprintf(", diễn ra trong %.2f phút", meetingSeconds/60)
 	}
-	lines := []string{"Người tham gia", intro + "."}
+	lines := []string{intro + "."}
 	for _, id := range ids {
 		seconds := durations[id]
 		line := fmt.Sprintf("- %s: %.2f phút", displayName(id), seconds/60)
@@ -93,48 +109,37 @@ func formatSummaryText(data MeetingMessageData) string {
 		}
 		lines = append(lines, line+".")
 	}
-	parts = append(parts, strings.Join(lines, "\n"))
-	if text != "" {
-		parts = append(parts, "Nội dung cuộc hội thoại\n"+text)
-	}
-	if actions != "" {
-		parts = append(parts, "BẢN DANH SÁCH CÔNG VIỆC\n\n"+actions)
+	embed.Fields = []EmbedField{
+		{Name: "Người tham gia", Value: strings.Join(lines, "\n"), Inline: false},
+		{Name: "Nội dung cuộc hội thoại", Value: text, Inline: false},
 	}
 	if link := strings.TrimSpace(data.DetailURL); link != "" {
-		parts = append(parts, "Xem chi tiết:\n"+link)
+		embed.Fields = append(embed.Fields, EmbedField{Name: "Xem chi tiết:", Value: link, Inline: false})
 	}
-	return strings.Join(parts, "\n\n")
+	return &MeetingContent{Embed: []MeetingEmbed{embed}}
 }
 
-func formatActionItemGroups(actionItems map[string][]string, names map[string]string) string {
-	displayName := func(owner string) string {
-		if name := names[strings.TrimSpace(owner)]; name != "" {
-			return name
+// The backend stores Context and Key Discussions together in one string.
+// Match section headings, not occurrences of those words inside a paragraph.
+func summaryContext(text string) string {
+	lines := strings.Split(strings.ReplaceAll(normalizedMeetingText(text), "\r\n", "\n"), "\n")
+	start, end := 0, len(lines)
+	for i, line := range lines {
+		heading := strings.Trim(strings.TrimSpace(line), "#* :\t")
+		if strings.EqualFold(heading, "Context") {
+			start = i + 1
 		}
-		return owner // Preserve unknown IDs and labels such as "general".
-	}
-	owners := make([]string, 0, len(actionItems))
-	for owner := range actionItems {
-		owners = append(owners, owner)
-	}
-	sort.Slice(owners, func(i, j int) bool {
-		left, right := displayName(owners[i]), displayName(owners[j])
-		if left == right {
-			return owners[i] < owners[j]
-		}
-		return left < right
-	})
-	groups := make([]string, 0, len(owners))
-	for _, owner := range owners {
-		tasks := make([]string, 0, len(actionItems[owner]))
-		for _, task := range actionItems[owner] {
-			if task = normalizedMeetingText(task); task != "" {
-				tasks = append(tasks, fmt.Sprintf("%d. %s", len(tasks)+1, task))
-			}
-		}
-		if len(tasks) > 0 {
-			groups = append(groups, "- "+displayName(owner)+"\n"+strings.Join(tasks, "\n"))
+		if strings.EqualFold(heading, "Key Discussions") {
+			end = i
+			break
 		}
 	}
-	return strings.Join(groups, "\n\n")
+	if start >= end {
+		return ""
+	}
+	body := strings.TrimSpace(strings.Join(lines[start:end], "\n"))
+	if body == "" {
+		return ""
+	}
+	return body
 }
