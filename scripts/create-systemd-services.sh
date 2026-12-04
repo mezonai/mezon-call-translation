@@ -68,7 +68,7 @@ WantedBy=multi-user.target"
 write_unit mezon-stt-service \
     "Mezon Call Translation - STT Service" \
     "$STT_DIR" \
-    "$STT_DIR/venv/bin/python -m uvicorn stt_service.main:app --host 0.0.0.0 --port 8001"
+    "$STT_DIR/venv/bin/python -m uvicorn stt_service.main:app --host localhost --port 8000"
 write_unit mezon-orchestrator-service \
     "Mezon Call Translation - Orchestrator Service" \
     "$PROJECT_ROOT/Architect_MultiClient_Server" \
