@@ -111,6 +111,7 @@ class RoomData(BaseModel):  # type: ignore[explicit-any]
 
 class RoomListItemData(RoomData):
     summary_done: bool
+    title: str | None = None
     participant_count: int = 0
     track_count: int | None = None
 
