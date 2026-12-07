@@ -1,0 +1,151 @@
+package gateway
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+	"time"
+
+	mezon "github.com/quangledang23/mezon-sdk-go"
+	mezonapi "github.com/quangledang23/mezon-sdk-go/api"
+	"github.com/quangledang23/mezon-sdk-go/rtapi"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/mezonai/mezon-call-translation/agents-bot/internal/config"
+)
+
+func TestSendSystemMessageProtobufHTTP(t *testing.T) {
+	token := testMezonToken()
+	authCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/apps/authenticate/token" {
+			authCalls++
+			response, _ := proto.Marshal(&mezonapi.Session{Token: token, UserId: 999})
+			_, _ = w.Write(response)
+			return
+		}
+		if r.URL.Path != "/mezon.api.Mezon/SendSystemMessage" {
+			t.Fatalf("path = %q", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer "+token {
+			t.Fatalf("authorization = %q", got)
+		}
+		body := &rtapi.ChannelMessageSend{}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := proto.Unmarshal(raw, body); err != nil {
+			t.Fatal(err)
+		}
+		if body.ChannelId != 456 || body.Mode != 4 {
+			t.Fatalf("message = %+v", body)
+		}
+		var content MeetingContent
+		if err := json.Unmarshal([]byte(body.Content), &content); err != nil || len(content.Embed) != 1 {
+			t.Errorf("missing embed in protobuf content: %s err=%v", body.Content, err)
+		} else if len(content.Embed[0].Fields) != 3 || content.Embed[0].Fields[2].Value != "https://mezon.ai/developers/transcript-calls/room-1" {
+			t.Errorf("unexpected card: %+v", content.Embed[0])
+		}
+
+		response, err := proto.Marshal(&rtapi.ChannelMessageAck{ChannelId: 456, MessageId: 789})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Header().Set("Content-Type", "application/proto")
+		_, _ = w.Write(response)
+	}))
+	defer server.Close()
+
+	g := &Gateway{
+		client:     testMezonClient(t, server.URL),
+		cfg:        config.Config{MezonSystemAPIURL: server.URL},
+		systemHTTP: server.Client(),
+	}
+	encodedContent, err := encodeMeetingContent(exampleMeetingContent())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, err := g.sendSystemMessage(context.Background(), &rtapi.ChannelMessageSend{
+		ClanId:    0,
+		ChannelId: 456,
+		Content:   string(encodedContent),
+		Mode:      4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ack.GetMessageId() != 789 {
+		t.Fatalf("message id = %d", ack.GetMessageId())
+	}
+	if authCalls != 1 || g.client.SessionToken() != token {
+		t.Fatal("SDK session was not obtained before HTTP send")
+	}
+}
+
+func testMezonToken() string {
+	payload := fmt.Sprintf(`{"exp":%d}`, time.Now().Add(time.Hour).Unix())
+	return "header." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".signature"
+}
+
+func testMezonClient(t *testing.T, endpoint string) *mezon.MezonClient {
+	t.Helper()
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssl := false
+	client, err := mezon.NewMezonClient(mezon.ClientConfig{
+		BotID: "999", Token: "bot-secret", Host: u.Hostname(), Port: u.Port(), UseSSL: &ssl,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func TestSessionRenewalFailurePreventsSend(t *testing.T) {
+	sends := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/apps/authenticate/token" {
+			sends++
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	g := &Gateway{client: testMezonClient(t, server.URL), cfg: config.Config{MezonSystemAPIURL: server.URL}, systemHTTP: server.Client()}
+	_, err := g.sendSystemMessage(context.Background(), &rtapi.ChannelMessageSend{ChannelId: 456})
+	if err == nil || sends != 0 {
+		t.Fatalf("err=%v sends=%d", err, sends)
+	}
+}
+
+func TestMezonSessionTokenReusesValidSDKSession(t *testing.T) {
+	authCalls := 0
+	token := testMezonToken()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authCalls++
+		body, _ := proto.Marshal(&mezonapi.Session{Token: token, UserId: 999})
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	g := &Gateway{client: testMezonClient(t, server.URL)}
+	for i := 0; i < 2; i++ {
+		got, err := g.mezonSessionToken()
+		if err != nil || got != token {
+			t.Fatalf("token helper failed: %v", err)
+		}
+	}
+	if authCalls != 1 {
+		t.Fatalf("valid session unnecessarily renewed: %d calls", authCalls)
+	}
+	if _, err := (&Gateway{}).mezonSessionToken(); err == nil {
+		t.Fatal("nil client accepted")
+	}
+}

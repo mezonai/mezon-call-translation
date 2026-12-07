@@ -5,8 +5,12 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
+	"time"
+	_ "time/tzdata"
 )
 
 type Config struct {
@@ -26,17 +30,27 @@ type Config struct {
 	// Orchestrator connection (for forwarding chat)
 	OrchestratorBaseURL string
 	InternalAPISecret   string
+
+	// Post-meeting summary DM delivery. SendSystemMessage is an HTTP-only
+	// Mezon API, so its base URL is separate from the SDK gateway address.
+	MezonSystemAPIURL    string
+	MeetingDetailBaseURL string
+	MeetingTimezone      string
+	SummaryDMEnabled     bool
 }
 
 func FromEnv() (Config, error) {
 	cfg := Config{
-		BotID:               requireEnv("MEZON_BOT_ID"),
-		BotToken:            requireEnv("MEZON_BOT_TOKEN"),
-		MezonHost:           getEnv("MEZON_HOST", ""),
-		MezonPort:           getEnv("MEZON_PORT", ""),
-		MezonTLSInsecure:    getEnv("MEZON_TLS_INSECURE", "") == "true",
-		OrchestratorBaseURL: getEnv("ORCHESTRATOR_BASE_URL", "http://localhost:8002"),
-		InternalAPISecret:   getEnv("INTERNAL_API_SECRET", ""),
+		BotID:                requireEnv("MEZON_BOT_ID"),
+		BotToken:             requireEnv("MEZON_BOT_TOKEN"),
+		MezonHost:            getEnv("MEZON_HOST", ""),
+		MezonPort:            getEnv("MEZON_PORT", ""),
+		MezonTLSInsecure:     getEnv("MEZON_TLS_INSECURE", "") == "true",
+		OrchestratorBaseURL:  getEnv("ORCHESTRATOR_BASE_URL", "http://localhost:8002"),
+		InternalAPISecret:    getEnv("INTERNAL_API_SECRET", ""),
+		MezonSystemAPIURL:    getEnv("MEZON_SYSTEM_API_URL", "http://127.0.0.1:7350"),
+		MeetingDetailBaseURL: strings.TrimSpace(getEnv("MEETING_DETAIL_BASE_URL", "")),
+		MeetingTimezone:      getEnv("MEETING_TIMEZONE", "Asia/Ho_Chi_Minh"),
 	}
 
 	if cfg.BotID == "" {
@@ -54,6 +68,23 @@ func FromEnv() (Config, error) {
 		return Config{}, fmt.Errorf("config: invalid GATEWAY_PORT: %w", err)
 	}
 	cfg.GatewayPort = port
+	enabled, err := strconv.ParseBool(getEnv("SUMMARY_DM_ENABLED", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: invalid SUMMARY_DM_ENABLED: %w", err)
+	}
+	cfg.SummaryDMEnabled = enabled
+	if _, err := time.LoadLocation(cfg.MeetingTimezone); err != nil {
+		return Config{}, fmt.Errorf("config: invalid MEETING_TIMEZONE: %w", err)
+	}
+	if cfg.SummaryDMEnabled {
+		if cfg.MeetingDetailBaseURL == "" {
+			return Config{}, fmt.Errorf("config: MEETING_DETAIL_BASE_URL is required when SUMMARY_DM_ENABLED=true")
+		}
+		detailURL, err := url.Parse(cfg.MeetingDetailBaseURL)
+		if err != nil || detailURL.Hostname() == "" || (detailURL.Scheme != "http" && detailURL.Scheme != "https") {
+			return Config{}, fmt.Errorf("config: MEETING_DETAIL_BASE_URL must be an HTTP(S) URL with a hostname")
+		}
+	}
 
 	return cfg, nil
 }
