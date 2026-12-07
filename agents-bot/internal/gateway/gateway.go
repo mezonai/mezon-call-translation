@@ -34,7 +34,6 @@ type orchestratorAPI interface {
 type Gateway struct {
 	cfg         config.Config
 	client      *mezon.MezonClient
-	accountAPI  *mezon.MezonApi
 	orch        orchestratorAPI
 	summaryOrch *orchestratorclient.Client
 	systemHTTP  *http.Client
@@ -93,7 +92,6 @@ func (g *Gateway) Run(ctx context.Context) error {
 	}
 	logging.L.Info("agents-bot: logged in", "client_id", g.client.ClientID)
 	logging.L.Info("agents-bot: clans cached", "count", g.client.Clans.Size())
-	g.accountAPI = newAccountAPI(g.client)
 	if g.cfg.SummaryDMEnabled {
 		logging.L.Info("agents-bot: summary DMs enabled")
 		go g.runSummaryNotifier(ctx)
@@ -215,16 +213,20 @@ type botProfileResponse struct {
 }
 
 func (g *Gateway) handleGetBotProfile(w http.ResponseWriter, r *http.Request) {
-	// The SDK creates the pseudo-clan "0" during login and keeps its session
-	// token refreshed. GetAccount returns the currently authenticated bot.
-	clan, ok := g.client.Clans.Get("0")
-	if !ok || clan == nil || clan.SessionToken == "" || g.accountAPI == nil {
+	token, err := g.mezonSessionToken()
+	if err != nil {
+		logging.L.Error("agents-bot: Mezon session unavailable", logging.ErrAttrs(err)...)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "bot_profile_unavailable"})
+		return
+	}
+	apiClient := g.client.Api()
+	if apiClient == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "bot_profile_unavailable"})
 		return
 	}
 
 	account := &mezonapi.Account{}
-	if err := g.accountAPI.Call(clan.SessionToken, "GetAccount", nil, account); err != nil {
+	if err := apiClient.Call(token, "GetAccount", nil, account); err != nil {
 		logging.L.Error("agents-bot: get bot profile failed", logging.ErrAttrs(err)...)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "bot_profile_lookup_failed"})
 		return
@@ -310,15 +312,20 @@ func (g *Gateway) handleRoomUnregister(w http.ResponseWriter, r *http.Request) {
 
 // ─── Helpers ────────────────────────────────────────────────────────────
 
-func newAccountAPI(client *mezon.MezonClient) *mezon.MezonApi {
-	scheme := "http"
-	if client.UseSSL {
-		scheme = "https"
+// Ask the SDK to renew an expired/expiring session before using its bearer token.
+// client.Token is the configured bot secret, not a session token.
+func (g *Gateway) mezonSessionToken() (string, error) {
+	if g.client == nil {
+		return "", fmt.Errorf("gateway: Mezon client is unavailable")
 	}
-	baseURL := fmt.Sprintf("%s://%s:%s", scheme, client.Host, client.Port)
-	apiClient := mezon.NewMezonApi(client.Token, baseURL, client.Timeout)
-	apiClient.AttachSocket(client.Socket())
-	return apiClient
+	session, err := g.client.EnsureValidSession()
+	if err != nil {
+		return "", fmt.Errorf("gateway: ensure Mezon session: %w", err)
+	}
+	if session == nil || session.Token == "" {
+		return "", fmt.Errorf("gateway: Mezon session token is unavailable")
+	}
+	return session.Token, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
