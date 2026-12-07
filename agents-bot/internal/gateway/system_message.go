@@ -39,14 +39,7 @@ func (g *Gateway) sendSummaryDM(
 		return nil, fmt.Errorf("send summary DM: no DM channel returned for %s", participantID)
 	}
 
-	// The SDK keeps the current authenticated session on pseudo-clan "0".
-	// Reading it at send time uses the latest token after an SDK refresh.
-	sessionClan, ok := g.client.Clans.Get("0")
-	if !ok || sessionClan == nil || sessionClan.SessionToken == "" {
-		return nil, fmt.Errorf("send summary DM: current Mezon session token is unavailable")
-	}
-
-	return g.sendSystemMessage(ctx, sessionClan.SessionToken, &rtapi.ChannelMessageSend{
+	return g.sendSystemMessage(ctx, &rtapi.ChannelMessageSend{
 		ClanId:    dmChannel.ClanId,
 		ChannelId: dmChannel.ChannelId,
 		Content:   string(content),
@@ -61,12 +54,8 @@ func (g *Gateway) sendSummaryDM(
 // it must be called directly over HTTP with protobuf request/response bodies.
 func (g *Gateway) sendSystemMessage(
 	ctx context.Context,
-	token string,
 	message *rtapi.ChannelMessageSend,
 ) (*rtapi.ChannelMessageAck, error) {
-	if strings.TrimSpace(token) == "" {
-		return nil, fmt.Errorf("send system message: bearer token is empty")
-	}
 	if message == nil {
 		return nil, fmt.Errorf("send system message: message is nil")
 	}
@@ -85,9 +74,22 @@ func (g *Gateway) sendSystemMessage(
 	if err != nil {
 		return nil, fmt.Errorf("send system message: build request: %w", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/proto")
 	req.Header.Set("Accept", "application/proto")
+
+	// This raw HTTP call bypasses SDK request guards. Obtain a valid session
+	// immediately before sending rather than using a cached clan token copy.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	token, err := g.mezonSessionToken()
+	if err != nil {
+		return nil, fmt.Errorf("send system message: obtain Mezon session: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 
 	resp, err := g.systemHTTP.Do(req)
 	if err != nil {
