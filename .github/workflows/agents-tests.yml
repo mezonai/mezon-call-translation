@@ -1,0 +1,31 @@
+name: Agents tests
+
+# Warning only: this check is not marked "required" on develop, so a failure
+# shows on the pull request but does not block the merge.
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - "agents/**"
+      - ".github/workflows/agents-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agents
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: agents/go.mod
+          cache-dependency-path: agents/go.sum
+      # internal/opusenc (test support) binds to the C library through cgo.
+      - name: Install libopus
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libopus-dev libopusfile-dev
+      - name: Run tests
+        run: go test ./...
