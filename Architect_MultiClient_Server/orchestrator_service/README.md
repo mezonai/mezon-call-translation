@@ -138,7 +138,21 @@ SSE channels (`api/sse/channels/`, delivered through `SSEManager`, `api/sse/sse_
 
 ## Testing
 
-There are no automated tests for this service (no `tests/` directory anywhere under `orchestrator_service/`). This is a known, accepted gap — see project memory `project_missing_test_coverage.md` — not something in progress silently; `orchestrator_service` and `stt_service` are next in line for test coverage.
+Unit tests live in `tests/` and use the standard library `unittest`, so they need no extra packages beyond `requirements-orchestrator.txt`, and no database or `.env` file.
+
+Run from `Architect_MultiClient_Server/` with the service's virtualenv activated:
+
+```bash
+python -m unittest discover -s orchestrator_service/tests -t . -v
+```
+
+- Name new files `test_*.py`.
+- Mock the database and external services; see `tests/test_track_counts.py`.
+- Dummy values for required settings are set in `tests/__init__.py`.
+
+GitHub Actions runs these tests on pull requests into `develop` that touch this service (`.github/workflows/orchestrator-tests.yml`). A failure is shown on the pull request but does not block the merge.
+
+Coverage is currently limited to participant and track counting.
 
 ## Linting & type checking
 
