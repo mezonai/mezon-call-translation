@@ -370,10 +370,10 @@ const RoomList = () => {
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                       {index + 1}
                     </td>
-                    <td className="px-6 py-4 max-w-xs">
+                    <td className="px-6 py-4 min-w-[16rem] max-w-md">
                       {room.title ? (
-                        <div className="max-w-xs">
-                          <div className="truncate text-sm font-medium text-gray-900" title={room.title}>
+                        <div>
+                          <div className="whitespace-normal break-words text-sm font-medium text-gray-900">
                             {room.title}
                           </div>
                           <div className="mt-0.5 truncate text-xs text-gray-500" title={room.room_name}>
