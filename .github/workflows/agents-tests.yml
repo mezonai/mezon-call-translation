@@ -14,7 +14,9 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Pinned: on 26.04 coreutils are symlinks, and workermanager's processIsAgentBinary
+    # does not resolve symlinks, so its tests (which use `sleep` as a fake agent) fail.
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: agents
