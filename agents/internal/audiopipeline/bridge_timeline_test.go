@@ -50,6 +50,7 @@ type oggPageInfo struct {
 	headerType byte
 	serial     uint32
 	granule    uint64
+	body       []byte
 }
 
 func parseOggPages(t *testing.T, data []byte) []oggPageInfo {
@@ -76,21 +77,39 @@ func parseOggPages(t *testing.T, data []byte) []oggPageInfo {
 			headerType: data[offset+5],
 			granule:    binary.LittleEndian.Uint64(data[offset+6:]),
 			serial:     binary.LittleEndian.Uint32(data[offset+14:]),
+			body:       data[segmentEnd:pageEnd],
 		})
 		offset = pageEnd
 	}
 	return pages
 }
 
+// oggDuration returns the playable duration a decoder produces: the final
+// granule position minus the OpusHead pre-skip.
 func oggDuration(t *testing.T, data []byte) time.Duration {
 	t.Helper()
+	pages := parseOggPages(t, data)
 	var largest uint64
-	for _, page := range parseOggPages(t, data) {
+	for _, page := range pages {
 		if page.granule != ^uint64(0) && page.granule > largest {
 			largest = page.granule
 		}
 	}
-	return time.Duration(largest) * time.Second / RecordOpusSampleRate
+	preSkip := uint64(oggPreSkip(t, pages))
+	if largest < preSkip {
+		t.Fatalf("final granule %d is below pre-skip %d", largest, preSkip)
+	}
+	return time.Duration(largest-preSkip) * time.Second / RecordOpusSampleRate
+}
+
+// oggPreSkip reads the pre-skip field (RFC 7845 section 5.1) from the OpusHead
+// packet on the first page.
+func oggPreSkip(t *testing.T, pages []oggPageInfo) uint16 {
+	t.Helper()
+	if len(pages) == 0 || len(pages[0].body) < 19 || string(pages[0].body[:8]) != "OpusHead" {
+		t.Fatal("first Ogg page is not an OpusHead")
+	}
+	return binary.LittleEndian.Uint16(pages[0].body[10:12])
 }
 
 func newTimelineTest(t *testing.T) (*recordTimeline, *fakeSink, opusenc.Encoder) {
@@ -258,6 +277,31 @@ func TestRecordTimeline_JitterAfterSSRCChangeUsesRTPTiming(t *testing.T) {
 	}
 	r.close(now)
 	assertSingleLogicalStream(t, sink.oggData())
+}
+
+// Decoders drop the OpusHead pre-skip from the start of the stream. The
+// recording therefore starts with exactly that much silence, so 3s of RTP
+// audio plays back as the full 3.00s and starts at started_at_ns, not 80ms
+// early with its first 80ms cut.
+func TestRecordTimeline_PreSkipKeepsFullAudio(t *testing.T) {
+	r, sink, encoder := newTimelineTest(t)
+	now := time.Now()
+	ts := uint32(1000)
+	for i := 0; i < 150; i++ { // 150 x 20ms = 3s
+		sendOggTestPacket(t, r, encoder, testSSRC, ts, 960, now, false)
+		ts += 960
+		now = now.Add(20 * time.Millisecond)
+	}
+	r.close(now) // track ends right as the last packet finishes
+
+	data := sink.oggData()
+	pages := parseOggPages(t, data)
+	if got := oggPreSkip(t, pages); got != oggOpusPreSkipTicks {
+		t.Fatalf("OpusHead pre-skip = %d, want %d (oggwriter default changed?)", got, oggOpusPreSkipTicks)
+	}
+	if got := oggDuration(t, data); got != 3*time.Second {
+		t.Fatalf("playable duration = %s, want 3s", got)
+	}
 }
 
 // assertSingleLogicalStream checks the recording is one Ogg logical stream:

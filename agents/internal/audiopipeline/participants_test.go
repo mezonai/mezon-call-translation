@@ -103,7 +103,7 @@ func TestDecoupledBridge_SlotMoveKeepsOneRecording(t *testing.T) {
 	if closed {
 		t.Fatal("slot release closed the participant's recording")
 	}
-	if duration := chainedOggDuration(t, rec.sink(t, 0).oggData()); duration < 350*time.Millisecond || duration > 800*time.Millisecond {
+	if duration := oggDuration(t, rec.sink(t, 0).oggData()); duration < 350*time.Millisecond || duration > 800*time.Millisecond {
 		t.Fatalf("recording duration across slot move = %s, want roughly 500ms", duration)
 	}
 	if rec.infos[0].PeerID != 10 || rec.infos[0].Kind != rtcagent.KindAudio {
@@ -185,24 +185,9 @@ func TestDecoupledBridge_IgnoresPlaceholderIdentity(t *testing.T) {
 	if n := rec.count(); n != 1 {
 		t.Fatalf("record sinks = %d, want 1 (placeholder must not get a sink)", n)
 	}
-	if got := chainedOggDuration(t, rec.sink(t, 0).oggData()); got != 40*time.Millisecond {
+	if got := oggDuration(t, rec.sink(t, 0).oggData()); got != 40*time.Millisecond {
 		t.Fatalf("duration = %s, want both 20ms live frames", got)
 	}
-}
-
-func chainedOggDuration(t *testing.T, data []byte) time.Duration {
-	t.Helper()
-	maxBySerial := map[uint32]uint64{}
-	for _, page := range parseOggPages(t, data) {
-		if page.granule != ^uint64(0) && page.granule > maxBySerial[page.serial] {
-			maxBySerial[page.serial] = page.granule
-		}
-	}
-	var ticks uint64
-	for _, granule := range maxBySerial {
-		ticks += granule
-	}
-	return time.Duration(ticks) * time.Second / RecordOpusSampleRate
 }
 
 func TestDecoupledBridge_PeerEndedClosesAndBlocksLatePackets(t *testing.T) {

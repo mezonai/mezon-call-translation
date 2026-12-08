@@ -37,6 +37,13 @@ const (
 	RecordOpusChannels      = 1
 	maxSilenceFrameRTPTicks = RecordOpusSampleRate / 50  // 20ms
 	minSilenceFrameRTPTicks = RecordOpusSampleRate / 400 // 2.5ms
+
+	// oggOpusPreSkipTicks is the OpusHead pre-skip that pion's oggwriter
+	// hardcodes (3840 samples = 80ms). Decoders discard that many samples at
+	// the start of the stream, so each recording begins with exactly this
+	// much silence; otherwise the first 80ms of real audio would be cut and
+	// the track would play 80ms early relative to started_at_ns.
+	oggOpusPreSkipTicks = 3840
 )
 
 // opusSilence holds a constant mono Opus packet of digital silence for each
@@ -169,6 +176,9 @@ func newRecordTimeline(sink Sink, ssrc uint32) (*recordTimeline, error) {
 		inputSSRC: ssrc,
 		stop:      make(chan struct{}),
 		done:      make(chan struct{}),
+	}
+	if _, err := r.sendSilenceRTPTicksLocked(oggOpusPreSkipTicks); err != nil {
+		return nil, fmt.Errorf("write Ogg pre-skip silence: %w", err)
 	}
 	go r.run()
 	return r, nil
@@ -358,7 +368,9 @@ func (r *recordTimeline) close(now time.Time) {
 		return
 	}
 	if r.initialized && !r.lastRTPAt.IsZero() {
-		if err := r.padToTargetLocked(durationToRTPTicks(now.Sub(r.lastRTPAt))); err != nil {
+		// The last packet itself covers lastPacketRTPTicks after lastRTPAt.
+		tail := durationToRTPTicks(now.Sub(r.lastRTPAt)) - int64(r.lastPacketRTPTicks)
+		if err := r.padToTargetLocked(tail); err != nil {
 			logging.L.Warn("audiopipeline: failed to finalize Ogg silence", logging.ErrAttrs(err)...)
 		}
 	}
