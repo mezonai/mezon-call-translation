@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -110,10 +111,26 @@ func (g *Gateway) handleRoomSummaryDone(
 		return nil
 	}
 
-	for _, participantID := range recipients {
+	claimedRecipients, err := g.summaryOrch.ClaimSummaryDMs(ctx, session.AccessToken, event.Room.RoomID, recipients)
+	if err != nil {
+		return fmt.Errorf("claim summary DM recipients: %w", err)
+	}
+	for _, participantID := range claimedRecipients {
 		sendCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		ack, sendErr := g.sendSummaryDM(sendCtx, participantID, messageContent)
 		cancel()
+		result := orchestratorclient.SummaryDMResult{RecipientID: participantID, Status: "sent"}
+		if sendErr != nil {
+			result.Status = "failed"
+			result.Error = sendErr.Error()
+		} else {
+			result.ChannelID = strconv.FormatInt(ack.GetChannelId(), 10)
+			result.MessageID = strconv.FormatInt(ack.GetMessageId(), 10)
+		}
+		if err := g.summaryOrch.ReportSummaryDMResult(ctx, session.AccessToken, event.Room.RoomID, result); err != nil {
+			logging.L.Error("agents-bot: record summary DM result failed",
+				append(logging.ErrAttrs(err), "room_id", event.Room.RoomID, "participant_id", participantID)...)
+		}
 		if sendErr != nil {
 			// Delivery is independent per participant: one invalid/unreachable DM
 			// must not prevent the remaining attendees from receiving a summary.
