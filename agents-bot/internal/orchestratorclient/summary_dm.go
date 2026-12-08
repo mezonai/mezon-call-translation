@@ -17,21 +17,21 @@ type SummaryDMResult struct {
 	Error       string `json:"error,omitempty"`
 }
 
-func (c *Client) ClaimSummaryDMs(ctx context.Context, accessToken, roomID string, recipients []string) ([]string, error) {
+func (c *Client) ClaimSummaryDMs(ctx context.Context, roomID string, recipients []string) ([]string, error) {
 	var result struct {
 		RecipientIDs []string `json:"recipient_ids"`
 	}
-	err := c.postSummaryDM(ctx, accessToken, roomID, "claim", struct {
+	err := c.postSummaryDM(ctx, roomID, "claim", struct {
 		RecipientIDs []string `json:"recipient_ids"`
 	}{recipients}, &result)
 	return result.RecipientIDs, err
 }
 
-func (c *Client) ReportSummaryDMResult(ctx context.Context, accessToken, roomID string, result SummaryDMResult) error {
-	return c.postSummaryDM(ctx, accessToken, roomID, "result", result, nil)
+func (c *Client) ReportSummaryDMResult(ctx context.Context, roomID string, result SummaryDMResult) error {
+	return c.postSummaryDM(ctx, roomID, "result", result, nil)
 }
 
-func (c *Client) postSummaryDM(ctx context.Context, accessToken, roomID, action string, payload, result any) error {
+func (c *Client) postSummaryDM(ctx context.Context, roomID, action string, payload, result any) error {
 	path := "/api/v2/rooms/" + url.PathEscape(roomID) + "/summary-dm/" + action
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -41,7 +41,7 @@ func (c *Client) postSummaryDM(ctx context.Context, accessToken, roomID, action 
 	if err != nil {
 		return fmt.Errorf("orchestratorclient: build %s: %w", path, err)
 	}
-	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)

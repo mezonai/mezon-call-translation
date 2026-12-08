@@ -82,6 +82,9 @@ func FromEnv() (Config, error) {
 		return Config{}, fmt.Errorf("config: invalid MEETING_TIMEZONE: %w", err)
 	}
 	if cfg.SummaryDMEnabled {
+		if strings.TrimSpace(cfg.InternalAPISecret) == "" {
+			return Config{}, fmt.Errorf("config: INTERNAL_API_SECRET is required when SUMMARY_DM_ENABLED=true")
+		}
 		if cfg.MeetingDetailBaseURL == "" {
 			return Config{}, fmt.Errorf("config: MEETING_DETAIL_BASE_URL is required when SUMMARY_DM_ENABLED=true")
 		}

@@ -45,17 +45,23 @@ func TestSummaryDeliveryClaimsAndReports(t *testing.T) {
 			var results []orchestratorclient.SummaryDMResult
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /api/v2/summary/room/id/room-1", func(w http.ResponseWriter, r *http.Request) {
+				if got := r.Header.Get("Authorization"); got != "Bearer orch-token" {
+					t.Errorf("summary Authorization = %q, want Bearer orch-token", got)
+				}
 				_, _ = io.WriteString(w, `{"data":{"room_id":"room-1","summary_data":{"summary":"Context\nMeeting content"}}}`)
 			})
 			mux.HandleFunc("GET /api/v2/rooms/participant/room-1", func(w http.ResponseWriter, r *http.Request) {
+				if got := r.Header.Get("Authorization"); got != "Bearer orch-token" {
+					t.Errorf("participants Authorization = %q, want Bearer orch-token", got)
+				}
 				_, _ = io.WriteString(w, `{"participants":[{"identity":"123"},{"identity":"456"},{"identity":"789"}]}`)
 			})
 			mux.HandleFunc("POST /api/v2/rooms/room-1/summary-dm/claim", func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				claimCalls++
 				mu.Unlock()
-				if got := r.Header.Get("Authorization"); got != "Bearer orch-token" {
-					t.Errorf("claim Authorization = %q, want Bearer orch-token", got)
+				if got := r.Header.Get("Authorization"); got != "Bearer internal-api-key" {
+					t.Errorf("claim Authorization = %q, want Bearer internal-api-key", got)
 				}
 				var body struct {
 					RecipientIDs []string `json:"recipient_ids"`
@@ -70,8 +76,8 @@ func TestSummaryDeliveryClaimsAndReports(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"recipient_ids": tc.claimed})
 			})
 			mux.HandleFunc("POST /api/v2/rooms/room-1/summary-dm/result", func(w http.ResponseWriter, r *http.Request) {
-				if got := r.Header.Get("Authorization"); got != "Bearer orch-token" {
-					t.Errorf("result Authorization = %q, want Bearer orch-token", got)
+				if got := r.Header.Get("Authorization"); got != "Bearer internal-api-key" {
+					t.Errorf("result Authorization = %q, want Bearer internal-api-key", got)
 				}
 				var result orchestratorclient.SummaryDMResult
 				if err := json.NewDecoder(r.Body).Decode(&result); err != nil {

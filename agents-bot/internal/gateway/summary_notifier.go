@@ -111,7 +111,7 @@ func (g *Gateway) handleRoomSummaryDone(
 		return nil
 	}
 
-	claimedRecipients, err := g.summaryOrch.ClaimSummaryDMs(ctx, session.AccessToken, event.Room.RoomID, recipients)
+	claimedRecipients, err := g.summaryOrch.ClaimSummaryDMs(ctx, event.Room.RoomID, recipients)
 	if err != nil {
 		return fmt.Errorf("claim summary DM recipients: %w", err)
 	}
@@ -127,7 +127,7 @@ func (g *Gateway) handleRoomSummaryDone(
 			result.ChannelID = strconv.FormatInt(ack.GetChannelId(), 10)
 			result.MessageID = strconv.FormatInt(ack.GetMessageId(), 10)
 		}
-		if err := g.summaryOrch.ReportSummaryDMResult(ctx, session.AccessToken, event.Room.RoomID, result); err != nil {
+		if err := g.summaryOrch.ReportSummaryDMResult(ctx, event.Room.RoomID, result); err != nil {
 			logging.L.Error("agents-bot: record summary DM result failed",
 				append(logging.ErrAttrs(err), "room_id", event.Room.RoomID, "participant_id", participantID)...)
 		}
