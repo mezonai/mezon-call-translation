@@ -53,5 +53,17 @@ class NotificationMessageTest(unittest.TestCase):
         self.assertIn("KeyError: 'missing'", text)
 
 
+class AlertKeyTest(unittest.TestCase):
+    def test_records_sharing_an_alert_key_are_sent_once(self) -> None:
+        handler = NotificationHandler()
+        with patch(f"{HANDLER_MODULE}._executor") as executor:
+            for track in ("a", "b", "c"):
+                record = logging.LogRecord(SOURCE, logging.ERROR, __file__, 1, f"failed {track}", None, None)
+                record.alert_key = "recording_failed:room-1"
+                handler.handle(record)
+
+        executor.submit.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

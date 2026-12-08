@@ -100,8 +100,9 @@ class NotificationHandler(logging.Handler):
             # Message, followed by the traceback when there is one
             message = self.format(record)
 
-            # Anti spam
-            error_key = f"{record.name}:{record.getMessage()}"
+            # Anti spam. extra={"alert_key": ...} groups records whose messages differ
+            # only by an id or an attempt number into one alert per cooldown.
+            error_key = getattr(record, "alert_key", None) or f"{record.name}:{record.getMessage()}"
 
             now = time.time()
             last_sent = self._last_sent.get(error_key, 0.0)

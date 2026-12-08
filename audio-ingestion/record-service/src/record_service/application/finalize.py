@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 
 from record_service.application.retry import with_retry
+from record_service.domain.errors import error_code
 from record_service.domain.models import QualityAnnotation, RecordingSession, RecordingStatus
 from record_service.domain.policies import RecordingPolicy
 from record_service.domain.ports import BlobStorage
@@ -54,7 +55,14 @@ async def complete_or_abort(
                 (session.ended_at or 0) - session.started_at,
             )
     except Exception as exc:  # noqa: BLE001 - retry already exhausted upstream
-        logger.error("Failed to complete multipart upload for %s: %s", session.session_id, exc)
+        code = error_code(exc)
+        logger.error(
+            "Failed to complete multipart upload for %s: %s: %r",
+            session.session_id,
+            code,
+            exc,
+            extra={"alert_key": f"complete_failed:{code}"},
+        )
         session.status = RecordingStatus.FAILED
 
 
@@ -69,5 +77,12 @@ async def _abort(session: RecordingSession, blob_storage: BlobStorage, policy: R
             ),
         )
     except Exception as exc:  # noqa: BLE001
-        logger.error("Failed to abort multipart upload for %s: %s", session.session_id, exc)
+        code = error_code(exc)
+        logger.error(
+            "Failed to abort multipart upload for %s: %s: %r",
+            session.session_id,
+            code,
+            exc,
+            extra={"alert_key": f"abort_failed:{code}"},
+        )
     session.status = RecordingStatus.FAILED

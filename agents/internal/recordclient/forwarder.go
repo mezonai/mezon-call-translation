@@ -8,6 +8,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/mezonai/mezon-call-translation/agents/internal/logging"
 	"github.com/mezonai/mezon-call-translation/agents/internal/recordpb"
 )
@@ -108,11 +111,22 @@ func (f *Forwarder) writeLoop() {
 	defer close(f.writerDone)
 	for item := range f.queue {
 		if err := f.stream.Send(item); err != nil {
-			logging.L.Warn("recordclient: write loop stopped", append(logging.ErrAttrs(err), "track_id", f.trackID)...)
+			log := logging.L.Error
+			// After a rejection the server closes the stream; readLoop has already reported why.
+			if cancelled(err) || f.rejected.Load() {
+				log = logging.L.Warn
+			}
+			log("recordclient: write loop stopped", append(logging.ErrAttrs(err), "track_id", f.trackID)...)
 			return
 		}
 	}
 	_ = f.stream.CloseSend()
+}
+
+// cancelled reports a stream that ended because this side shut it down, which
+// is not a recording failure.
+func cancelled(err error) bool {
+	return errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled
 }
 
 func (f *Forwarder) readLoop() {
@@ -121,7 +135,11 @@ func (f *Forwarder) readLoop() {
 		ack, err := f.stream.Recv()
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
-				logging.L.Warn("recordclient: read loop stopped", append(logging.ErrAttrs(err), "track_id", f.trackID)...)
+				log := logging.L.Error
+				if cancelled(err) {
+					log = logging.L.Warn
+				}
+				log("recordclient: read loop stopped", append(logging.ErrAttrs(err), "track_id", f.trackID)...)
 			}
 			return
 		}
@@ -130,7 +148,7 @@ func (f *Forwarder) readLoop() {
 			logging.L.Info("recordclient: session accepted", "track_id", f.trackID, "object_key", ack.GetObjectKey())
 		case "rejected":
 			f.rejected.Store(true)
-			logging.L.Warn("recordclient: session rejected", "track_id", f.trackID, "error", ack.GetError())
+			logging.L.Error("recordclient: session rejected", "track_id", f.trackID, "error", ack.GetError())
 		case "completed":
 			logging.L.Info("recordclient: session completed", "track_id", f.trackID)
 		}

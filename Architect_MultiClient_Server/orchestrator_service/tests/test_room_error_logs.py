@@ -43,16 +43,50 @@ def recording_service() -> RecordingEventService:
     return service
 
 
-class RecordingEventLogTest(unittest.IsolatedAsyncioTestCase):
-    async def test_recording_failed_is_an_error(self) -> None:
-        payload = MagicMock(event="recording.failed", recording_id=TRACK_ID)
+def recording_event(event: str, raw_bytes: int = 0, annotations: tuple[str, ...] = ()) -> MagicMock:
+    return MagicMock(
+        event=event,
+        recording_id=TRACK_ID,
+        participant_identity="user-1",
+        raw_bytes_received=raw_bytes,
+        quality_annotations=[SimpleNamespace(reason=reason) for reason in annotations],
+        started_at=1.0,
+        ended_at=2.0,
+    )
 
+
+class RecordingEventLogTest(unittest.IsolatedAsyncioTestCase):
+    async def handle(self, payload: MagicMock) -> MagicMock:
+        service = recording_service()
+        service.transcription_service = AsyncMock()
+        service.audio_derivative_service = AsyncMock()
         with patch(f"{RECORDING_MODULE}.logger") as logger:
-            await recording_service().handle_recording_event(payload)
+            await service.handle_recording_event(payload)
+        return logger
+
+    async def test_recording_failed_with_lost_audio_is_an_error(self) -> None:
+        logger = await self.handle(recording_event("recording.failed", raw_bytes=3200))
 
         message = only_message(logger.error)
-        self.assertIn(ROOM_ID, message)
-        self.assertIn(TRACK_ID, message)
+        for part in (ROOM_ID, TRACK_ID, "user-1", "raw_bytes_received=3200"):
+            self.assertIn(part, message)
+        self.assertEqual(logger.error.call_args.kwargs["extra"], {"alert_key": f"recording_failed:{ROOM_ID}"})
+
+    async def test_recording_failed_without_any_audio_is_a_warning(self) -> None:
+        logger = await self.handle(recording_event("recording.failed", raw_bytes=0))
+
+        logger.error.assert_not_called()
+        self.assertIn(ROOM_ID, only_message(logger.warning))
+
+    async def test_completed_recording_that_lost_audio_is_an_error(self) -> None:
+        logger = await self.handle(recording_event("recording.completed", 3200, ("upload_failed",)))
+
+        self.assertIn(ROOM_ID, only_message(logger.error))
+
+    async def test_completed_recording_with_other_annotations_is_not_an_error(self) -> None:
+        logger = await self.handle(recording_event("recording.completed", 3200, ("high_drop_rate",)))
+
+        logger.error.assert_not_called()
 
     async def test_derivative_failed_is_an_error(self) -> None:
         payload = MagicMock(event="derivative.failed", recording_id=TRACK_ID, error="ffmpeg")

@@ -73,6 +73,14 @@ class RecordingSession:
     def next_part_number(self) -> int:
         return len(self.parts) + 1
 
+    def mark_upload_failed(self) -> None:
+        """Audio was lost here: orchestrator alerts on this even for a `completed` recording."""
+        offset_ms = int((time.time() - self.started_at) * 1000)
+        # Closed at once (end set), so it does not block a later high_drop_rate annotation.
+        self.quality_annotations.append(
+            QualityAnnotation(start_offset_ms=offset_ms, end_offset_ms=offset_ms, reason="upload_failed")
+        )
+
     def bit_depth_bytes(self) -> int:
         return 2  # PCM16
 

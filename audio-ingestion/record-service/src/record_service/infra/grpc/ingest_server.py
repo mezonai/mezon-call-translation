@@ -21,6 +21,7 @@ import logging
 from record_service.application.append_audio import AppendAudio
 from record_service.application.start_recording import StartRecording
 from record_service.application.stop_recording import StopRecording
+from record_service.domain.errors import PartUploadError, error_code
 from record_service.infra.grpc import recording_pb2, recording_pb2_grpc
 from record_service.infra.naming import build_object_key
 
@@ -64,8 +65,14 @@ class RecordingIngestServicer(recording_pb2_grpc.RecordingIngestServicer):
                             object_key=object_key,
                         )
                     except Exception as exc:  # noqa: BLE001 - reject boundary, see PLAN.md D5 tier 1
+                        code = error_code(exc)
                         logger.error(
-                            "Rejecting start for room=%s track=%s: %s", start.room_id, start.track_id, exc
+                            "Rejecting start, track is not recorded: room=%s track=%s: %s: %r",
+                            start.room_id,
+                            start.track_id,
+                            code,
+                            exc,
+                            extra={"alert_key": f"start_rejected:{code}"},
                         )
                         yield recording_pb2.RecordingAck(status="rejected", error=str(exc))
                         return
@@ -95,6 +102,9 @@ class RecordingIngestServicer(recording_pb2_grpc.RecordingIngestServicer):
 
         except asyncio.CancelledError:
             raise
+        except PartUploadError as exc:
+            # Storage failure, not the network; AppendAudio has already logged it as ERROR.
+            logger.warning("Closing stream for session %s after a failed upload: %s", session_id, exc)
         except Exception as exc:  # noqa: BLE001 - abrupt disconnect boundary
             logger.warning("Stream error for session %s: %s", session_id, exc)
         finally:

@@ -13,6 +13,7 @@ import time
 
 from record_service.application.retry import with_retry
 from record_service.application.session_registry import SessionRegistry
+from record_service.domain.errors import PartUploadError, error_code
 from record_service.domain.models import QualityAnnotation, RecordingSession, UploadedPart
 from record_service.domain.policies import RecordingPolicy
 from record_service.domain.ports import BlobStorage, SessionStateRepository
@@ -88,9 +89,23 @@ class AppendAudio:
                 session.bucket, session.object_key, session.upload_id, part_number, payload
             )
 
-        etag = await with_retry(
-            self._policy.upload_retry, f"upload_part[{session.session_id}#{part_number}]", _do_upload
-        )
+        try:
+            etag = await with_retry(
+                self._policy.upload_retry, f"upload_part[{session.session_id}#{part_number}]", _do_upload
+            )
+        except Exception as exc:  # retries exhausted, this audio is gone
+            code = error_code(exc)
+            logger.error(
+                "Upload failed after all retries, part %d of %s is lost: %s: %r",
+                part_number,
+                session.session_id,
+                code,
+                exc,
+                extra={"alert_key": f"upload_failed:{code}"},
+            )
+            session.mark_upload_failed()
+            await self._state_repo.save(session)  # must survive a crash before finalize
+            raise PartUploadError(f"part {part_number} of {session.session_id}: {code}") from exc
         session.parts.append(UploadedPart(part_number=part_number, etag=etag))
         logger.info(
             "Uploaded part %d (%d bytes) for %s (raw_bytes_received=%d so far)",
