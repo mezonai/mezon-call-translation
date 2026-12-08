@@ -1,0 +1,170 @@
+"""Log levels along a room's lifecycle.
+
+ERROR is what reaches the notification webhook, so it must mean "this room is
+broken". Anything that will still be retried is a WARNING.
+
+Unit tests: repositories, Redis and the LLM are mocked. The module loggers are
+mocked too, so nothing is written or sent.
+"""
+
+import unittest
+import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from orchestrator_service.services.recording_event_service import RecordingEventService
+from orchestrator_service.services.redis.redis_save_transcription_service import (
+    RedisSaveTranscriptionService,
+)
+from orchestrator_service.services.summary_service import SummaryService
+from orchestrator_service.services.transcript_correction_service import TranscriptCorrectionService
+
+RECORDING_MODULE = "orchestrator_service.services.recording_event_service"
+SAVE_MODULE = "orchestrator_service.services.redis.redis_save_transcription_service"
+SUMMARY_MODULE = "orchestrator_service.services.summary_service"
+CORRECTION_MODULE = "orchestrator_service.services.transcript_correction_service"
+
+ROOM_ID = str(uuid.uuid4())
+TRACK_ID = "track-1"
+
+
+def only_message(log_method: MagicMock) -> str:
+    log_method.assert_called_once()
+    return log_method.call_args.args[0]
+
+
+def recording_service() -> RecordingEventService:
+    service = object.__new__(RecordingEventService)
+    service.pg_repo = AsyncMock()
+    service.pg_repo.check_and_notify_room_recordings_ready.return_value = False
+    service.pg_repo.get_track_by_id.return_value = SimpleNamespace(room_ref_id=ROOM_ID)
+    service.track_repo = AsyncMock()
+    service._resolve_room_ref_id = AsyncMock(return_value=ROOM_ID)
+    return service
+
+
+class RecordingEventLogTest(unittest.IsolatedAsyncioTestCase):
+    async def test_recording_failed_is_an_error(self) -> None:
+        payload = MagicMock(event="recording.failed", recording_id=TRACK_ID)
+
+        with patch(f"{RECORDING_MODULE}.logger") as logger:
+            await recording_service().handle_recording_event(payload)
+
+        message = only_message(logger.error)
+        self.assertIn(ROOM_ID, message)
+        self.assertIn(TRACK_ID, message)
+
+    async def test_derivative_failed_is_an_error(self) -> None:
+        payload = MagicMock(event="derivative.failed", recording_id=TRACK_ID, error="ffmpeg")
+
+        with patch(f"{RECORDING_MODULE}.logger") as logger:
+            await recording_service().handle_derivative_event(payload)
+
+        message = only_message(logger.error)
+        self.assertIn(ROOM_ID, message)
+        self.assertIn("ffmpeg", message)
+
+    async def test_derivative_completed_is_not_an_error(self) -> None:
+        payload = MagicMock(event="derivative.completed", recording_id=TRACK_ID)
+
+        with patch(f"{RECORDING_MODULE}.logger") as logger:
+            await recording_service().handle_derivative_event(payload)
+
+        logger.error.assert_not_called()
+
+
+def save_service():  # type: ignore[no-untyped-def]
+    # @singleton turns the name into a factory function; @wraps keeps the class here.
+    service = object.__new__(RedisSaveTranscriptionService.__wrapped__)
+    service._redis_service = AsyncMock()
+    service._pg_repo = AsyncMock()
+    service._pg_track_repo = AsyncMock()
+    service._local_stats = {"batches_failed": 0, "batches_processed": 0}
+    return service
+
+
+def save_task(status: str) -> MagicMock:
+    return MagicMock(status=status, is_final=True, track_ref_id=TRACK_ID, task_id="task-1")
+
+
+class SaveTranscriptionLogTest(unittest.IsolatedAsyncioTestCase):
+    async def test_stt_failed_marker_is_an_error_with_the_room(self) -> None:
+        service = save_service()
+        service._pg_repo.update_track_status.return_value = {
+            "success": True,
+            "track": SimpleNamespace(room_ref_id=ROOM_ID),
+        }
+
+        with patch(f"{SAVE_MODULE}.logger") as logger:
+            await service._process_save_task(save_task("failed"))
+
+        self.assertIn(ROOM_ID, only_message(logger.error))
+
+    async def test_save_failure_that_will_be_retried_is_a_warning(self) -> None:
+        service = save_service()
+        service._pg_track_repo.complete_track_with_vad_duration.return_value = None
+        service._redis_service.reject.return_value = True
+
+        with patch(f"{SAVE_MODULE}.logger") as logger:
+            await service._process_save_task(save_task("completed"))
+
+        logger.error.assert_not_called()
+
+    async def test_save_failure_after_the_last_retry_is_an_error(self) -> None:
+        service = save_service()
+        service._pg_track_repo.complete_track_with_vad_duration.return_value = None
+        service._redis_service.reject.return_value = False
+        service._pg_repo.get_track_by_id.return_value = SimpleNamespace(room_ref_id=ROOM_ID)
+
+        with patch(f"{SAVE_MODULE}.logger") as logger:
+            await service._process_save_task(save_task("completed"))
+
+        message = only_message(logger.error)
+        self.assertIn(ROOM_ID, message)
+        self.assertIn(TRACK_ID, message)
+
+
+class SummaryLogTest(unittest.IsolatedAsyncioTestCase):
+    async def test_summary_failing_every_llm_attempt_is_an_error(self) -> None:
+        service = object.__new__(SummaryService)
+        service.config = SimpleNamespace(language="Vietnamese")
+        service.outbox_repo = AsyncMock()
+        service.outbox_repo.add_retry_summarization_task_to_outbox.return_value = True
+        service._call_llm_with_fallback = AsyncMock(side_effect=TimeoutError("llm down"))
+
+        with patch(f"{SUMMARY_MODULE}.logger") as logger:
+            await service._execute_normal_summary_flow(
+                room_id=ROOM_ID,
+                room_doc=MagicMock(),
+                full_text="hello",
+                id_to_username={},
+                username_to_id={},
+                draft_summary={},
+                saved_id="summary-1",
+            )
+
+        message = only_message(logger.error)
+        self.assertIn(ROOM_ID, message)
+        self.assertIn("llm down", message)
+
+
+class TranscriptCorrectionLogTest(unittest.IsolatedAsyncioTestCase):
+    async def test_failing_to_save_progress_is_not_an_error(self) -> None:
+        # The summary carries on with the uncorrected transcript.
+        cls = getattr(TranscriptCorrectionService, "__wrapped__", TranscriptCorrectionService)
+        service = object.__new__(cls)
+        service.config = SimpleNamespace(chunk_duration_min=10)
+        service._call_llm_with_fallback = AsyncMock(return_value=SimpleNamespace(entries=[]))
+        summary = SimpleNamespace(messages=[{"timestamp": "00:00:01", "content": "a"}], correction_progress=None)
+        service.pg_summary_repo = AsyncMock()
+        service.pg_summary_repo.get_summary_by_room_id.return_value = (summary, None)
+        service.pg_summary_repo.flush_correction_progress.return_value = False
+
+        with patch(f"{CORRECTION_MODULE}.logger") as logger, self.assertRaises(RuntimeError):
+            await service.correct_transcript_for_room(ROOM_ID)
+
+        logger.error.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

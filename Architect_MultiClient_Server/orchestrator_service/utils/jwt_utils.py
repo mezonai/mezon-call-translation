@@ -150,7 +150,7 @@ def get_token_expiry(token: str) -> datetime:
             raise jwt.InvalidTokenError("Token does not contain 'exp' field")
 
     except Exception as e:
-        logger.error(f"Failed to get token expiry: {e}")
+        logger.warning(f"Failed to get token expiry: {e}")
         raise jwt.InvalidTokenError(f"Cannot parse token expiry: {e}") from e
 
 
@@ -187,7 +187,7 @@ def get_token_jti(token: str) -> str | None:
         payload = jwt.decode(token, options={"verify_signature": False})
         return payload.get("jti")
     except Exception as e:
-        logger.error(f"Failed to get token JTI: {e}")
+        logger.warning(f"Failed to get token JTI: {e}")
         return None
 
 
@@ -206,5 +206,5 @@ def decode_token_without_verification(token: str) -> JWTPayload | None:
         payload = jwt.decode(token, options={"verify_signature": False, "verify_exp": False})
         return JWTPayload(**payload)
     except Exception as e:
-        logger.error(f"Failed to decode token: {e}")
+        logger.warning(f"Failed to decode token: {e}")
         return None

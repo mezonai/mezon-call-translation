@@ -118,6 +118,10 @@ class RecordingEventService:
             return RecordingEventResponse(received=True, action="recording_completed")
 
         if payload.event == "recording.failed":
+            logger.error(
+                f"❌ Recording failed: room_id={room_ref_id}, track={payload.recording_id}, "
+                f"participant={payload.participant_identity}"
+            )
             await self.track_repo.save_track_metadata(
                 record_id=payload.recording_id,
                 track_id=payload.track_id,
@@ -167,6 +171,10 @@ class RecordingEventService:
         # (this call catches it); the atomic UPDATE guard makes it safe to
         # check from both without double-firing.
         room_ref_id: str | None = str(track.room_ref_id) if track.room_ref_id else None
+        if derivative_status == "failed":
+            logger.error(
+                f"❌ Audio derivative failed: room_id={room_ref_id}, track={payload.recording_id}: {payload.error}"
+            )
         if room_ref_id and await self.pg_repo.check_and_notify_room_recordings_ready(room_ref_id):
             room = await self.pg_repo.get_room_by_id(room_ref_id)
             if room:

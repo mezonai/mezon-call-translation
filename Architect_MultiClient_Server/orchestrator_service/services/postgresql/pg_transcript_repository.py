@@ -132,7 +132,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return True
         except Exception as e:
-            logger.error(f"Failed to create room: {e}")
+            logger.error(f"Failed to create room {room_id}: {e}")
             return False
 
     async def final_room_status(self, room_name: str, room_id: str) -> bool:
@@ -150,7 +150,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return result.scalar_one_or_none() is not None
         except Exception as e:
-            logger.error(f"Failed to finalize room: {e}")
+            logger.error(f"Failed to finalize room {room_id}: {e}")
             return False
 
 
@@ -176,7 +176,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return True
         except Exception as e:
-            logger.error(f"Failed to save participant: {e}")
+            logger.error(f"Failed to save participant for room {room_id}: {e}")
             return False
     
 
@@ -193,7 +193,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return True
         except Exception as e:
-            logger.error(f"Failed to update room participants: {e}")
+            logger.error(f"Failed to update participants for room {room_id}: {e}")
             return False
 
     # ------------------------------------------------------------------
@@ -269,7 +269,7 @@ class PgTranscriptRepository:
                     return {"success": True, "track": updated_track}
                 return {"success": False, "error": "Not found"}
         except Exception as e:
-            logger.error(f"Failed to update track status: {e}")
+            logger.error(f"Failed to update status of track {track_ref_id}: {e}")
             return {"success": False, "error": str(e)}
 
     async def check_and_complete_room(self, room_ref_id: str) -> bool:
@@ -296,7 +296,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return result.scalar_one_or_none() is not None
         except Exception as e:
-            logger.error(f"Failed check and complete room: {e}")
+            logger.error(f"Failed check and complete room {room_ref_id}: {e}")
             return False
 
     async def user_has_room_access(self, room_id: str, user_id: str) -> bool:
@@ -461,7 +461,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return True
         except Exception as e:
-            logger.error(f"Failed to append chunks: {e}")
+            logger.error(f"Failed to append chunks for track {track_ref_id}: {e}")
             return False
 
     def _build_metadata_events_condition_query(
@@ -637,7 +637,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return result.fetchone() is not None
         except Exception as e:
-            logger.error(f"Failed check_and_notify_room_recordings_ready: {e}")
+            logger.error(f"Failed check_and_notify_room_recordings_ready for room {room_ref_id}: {e}")
             return False
 
     # ------------------------------------------------------------------
@@ -712,7 +712,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return result.scalar_one_or_none() is not None
         except Exception as e:
-            logger.error(f"Failed to save participants batch (atomic): {e}")
+            logger.error(f"Failed to save participants batch (atomic) for room {room_id}: {e}")
             return False
 
     async def reset_room_transcription(self, room_id: str) -> dict[str, Any]:

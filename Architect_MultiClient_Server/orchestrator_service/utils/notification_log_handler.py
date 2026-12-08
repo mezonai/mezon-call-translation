@@ -1,7 +1,6 @@
 import atexit
 import logging
 import time
-import traceback
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -66,6 +65,11 @@ def _send_webhook(title: str, message: dict[str, Any]) -> None:  # type: ignore[
         logger.warning(f"❌ Error sending webhook: {e}", exc_info=True)
 
 
+def _mezon_length(text: str) -> int:
+    """Length as Mezon counts mark offsets: UTF-16 units, so an emoji such as 🚫 counts as 2."""
+    return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
 class NotificationHandler(logging.Handler):
     """
     Automatically send ERROR logs to notification system.
@@ -93,12 +97,8 @@ class NotificationHandler(logging.Handler):
             if record.name.startswith("orchestrator_service.services.notification"):
                 return
 
+            # Message, followed by the traceback when there is one
             message = self.format(record)
-
-            # Append traceback
-            if record.exc_info:
-                message += "\n\n"
-                message += "".join(traceback.format_exception(*record.exc_info))
 
             # Anti spam
             error_key = f"{record.name}:{record.getMessage()}"
@@ -112,14 +112,20 @@ class NotificationHandler(logging.Handler):
             self._last_sent[error_key] = now
 
             # Submit to thread pool — non-blocking, runs in background OS thread
-            title = f"🚫 {record.levelname} in {record.name}"
+            # Our own modules are named by their last part; third-party loggers stay in full
+            source = record.name
+            if source.startswith("orchestrator_service."):
+                source = source.rsplit(".", 1)[-1]
+            logged_at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(record.created))
+            title = f"🚫 {record.levelname} · {source} · {logged_at}"
+            text = f"{title}\n{message}"
 
             _executor.submit(
                 _send_webhook,
                 title,
                 {
-                    "t": f"{title}{message}",
-                    "mk": [{"type": "pre", "s": len(title) + 1, "e": len(title) + len(message) + 1}],
+                    "t": text,
+                    "mk": [{"type": "pre", "s": _mezon_length(title) + 1, "e": _mezon_length(text)}],
                 },
             )
 

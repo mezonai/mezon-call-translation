@@ -58,7 +58,7 @@ class AudioDerivativeService:
             logger.info(f"✓ Queued for derivative transcode: {track_id} → {task_id}")
             return True
         except Exception as e:
-            logger.error(f"✗ audio_derivative:stream enqueue failed: {e}")
+            logger.error(f"✗ audio_derivative:stream enqueue failed: room_id={room_id}, track={track_id}: {e}")
             return False
 
 
