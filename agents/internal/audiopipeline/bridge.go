@@ -13,7 +13,6 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media/oggwriter"
 
 	"github.com/mezonai/mezon-call-translation/agents/internal/logging"
-	"github.com/mezonai/mezon-call-translation/agents/internal/opusenc"
 	"github.com/mezonai/mezon-call-translation/agents/internal/rtcagent"
 )
 
@@ -39,6 +38,19 @@ const (
 	maxSilenceFrameRTPTicks = RecordOpusSampleRate / 50  // 20ms
 	minSilenceFrameRTPTicks = RecordOpusSampleRate / 400 // 2.5ms
 )
+
+// opusSilence holds a constant mono Opus packet of digital silence for each
+// frame size the padding uses, keyed by duration in 48kHz ticks. Each is a
+// single CELT fullband frame (TOC config 31/30/29/28 = 20/10/5/2.5ms) whose
+// body 0xFF 0xFE decodes to all-zero samples, so silence needs no encoder
+// (and the production agent needs no cgo/libopus). Verified by
+// TestOpusSilencePacketsDecodeToSilence.
+var opusSilence = map[int64][]byte{
+	960: {0xF8, 0xFF, 0xFE}, // 20ms
+	480: {0xF0, 0xFF, 0xFE}, // 10ms
+	240: {0xE8, 0xFF, 0xFE}, // 5ms
+	120: {0xE0, 0xFF, 0xFE}, // 2.5ms
+}
 
 // Sink receives consecutive fragments of a single Ogg object holding exactly
 // one logical Opus stream; concatenating the fragments in order produces the
@@ -89,11 +101,9 @@ func NewBridge(newRecordSink func(info rtcagent.TrackInfo) Sink) *Bridge {
 type recordTimeline struct {
 	mu sync.Mutex
 
-	sink           Sink
-	oggWriter      *oggwriter.Writer
-	oggTrack       *oggwriter.Track
-	silenceEncoder opusenc.Encoder
-	silencePCM     []int16
+	sink      Sink
+	oggWriter *oggwriter.Writer
+	oggTrack  *oggwriter.Track
 	// ssrc is the fixed SSRC of the single Ogg logical stream. inputSSRC is
 	// the SSRC of the most recent incoming RTP packet; it may change across
 	// SFU bindings without starting a new Ogg stream.
@@ -147,24 +157,18 @@ func newOggLogicalStream(sink Sink, ssrc uint32) (*oggwriter.Writer, *oggwriter.
 }
 
 func newRecordTimeline(sink Sink, ssrc uint32) (*recordTimeline, error) {
-	silenceEncoder, err := opusenc.New(RecordOpusSampleRate, RecordOpusChannels)
-	if err != nil {
-		return nil, fmt.Errorf("create recording silence encoder: %w", err)
-	}
 	writer, track, err := newOggLogicalStream(sink, ssrc)
 	if err != nil {
 		return nil, err
 	}
 	r := &recordTimeline{
-		sink:           sink,
-		oggWriter:      writer,
-		oggTrack:       track,
-		silenceEncoder: silenceEncoder,
-		silencePCM:     make([]int16, maxSilenceFrameRTPTicks*RecordOpusChannels),
-		ssrc:           ssrc,
-		inputSSRC:      ssrc,
-		stop:           make(chan struct{}),
-		done:           make(chan struct{}),
+		sink:      sink,
+		oggWriter: writer,
+		oggTrack:  track,
+		ssrc:      ssrc,
+		inputSSRC: ssrc,
+		stop:      make(chan struct{}),
+		done:      make(chan struct{}),
 	}
 	go r.run()
 	return r, nil
@@ -330,13 +334,9 @@ func (r *recordTimeline) sendSilenceRTPTicksLocked(ticks int64) (int64, error) {
 		if frameTicks < minSilenceFrameRTPTicks {
 			break
 		}
-		payload, err := r.silenceEncoder.Encode(r.silencePCM[:int(frameTicks)*RecordOpusChannels])
-		if err != nil {
-			return written, fmt.Errorf("encode Ogg silence: %w", err)
-		}
 		if err := r.oggTrack.WriteRTP(&rtp.Packet{
 			Header:  rtp.Header{SSRC: r.ssrc},
-			Payload: payload,
+			Payload: opusSilence[frameTicks],
 		}); err != nil {
 			return written, fmt.Errorf("mux Ogg silence: %w", err)
 		}

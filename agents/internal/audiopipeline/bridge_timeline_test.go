@@ -221,6 +221,45 @@ func TestRecordTimeline_ManyBindingChangesDoNotDriftOrChain(t *testing.T) {
 	assertSingleLogicalStream(t, sink.oggData())
 }
 
+// After an SSRC change, later packets of the new SSRC must use normal RTP
+// timing again: network jitter must not insert silence and duplicates must be
+// dropped. Comparing against the fixed Ogg SSRC instead of the last input SSRC
+// would treat every packet as a new binding.
+func TestRecordTimeline_JitterAfterSSRCChangeUsesRTPTiming(t *testing.T) {
+	r, sink, encoder := newTimelineTest(t)
+	t0 := time.Now()
+	sendOggTestPacket(t, r, encoder, testSSRC, 1000, 960, t0, false)
+
+	const newSSRC = 99
+	transitions := 0
+	now := t0.Add(20 * time.Millisecond)
+	ts := uint32(50000)
+	for i := 0; i < 50; i++ {
+		arrival := now
+		if i >= 10 && i <= 13 {
+			arrival = now.Add(60 * time.Millisecond) // delayed, then delivered in a burst
+		}
+		if sendOggTestPacket(t, r, encoder, newSSRC, ts, 960, arrival, false) != nil {
+			transitions++
+		}
+		if i == 20 {
+			sendOggTestPacket(t, r, encoder, newSSRC, ts, 960, arrival, false) // duplicate
+		}
+		ts += 960
+		now = now.Add(20 * time.Millisecond)
+	}
+
+	if transitions != 1 {
+		t.Fatalf("transitions = %d, want 1 (only the first packet of the new SSRC)", transitions)
+	}
+	// 1 packet before the change + 50 packets after it, no extra silence.
+	if got := oggDuration(t, sink.oggData()); got != 1020*time.Millisecond {
+		t.Fatalf("Ogg duration = %s, want 1.02s", got)
+	}
+	r.close(now)
+	assertSingleLogicalStream(t, sink.oggData())
+}
+
 // assertSingleLogicalStream checks the recording is one Ogg logical stream:
 // chained streams make decoders drop each link's pre-skip (80ms of real
 // audio) and make duration probes read only the last link.
