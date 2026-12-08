@@ -48,10 +48,10 @@ func TestMezonSendRate(t *testing.T) {
 		{"", 100}, {"25", 25}, {"1", 1}, {"0", 0}, {"-1", 0}, {"invalid", 0},
 	} {
 		t.Run(tc.value, func(t *testing.T) {
-			t.Setenv("MezonSendRate", tc.value)
+			t.Setenv("SUMMARY_DM_RATE_PER_SEC", tc.value)
 			cfg, err := FromEnv()
 			if tc.want == 0 {
-				if err == nil || !strings.Contains(err.Error(), "MezonSendRate") {
+				if err == nil || !strings.Contains(err.Error(), "SUMMARY_DM_RATE_PER_SEC") {
 					t.Fatalf("expected rate validation error, got %v", err)
 				}
 				return

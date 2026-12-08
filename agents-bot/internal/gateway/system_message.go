@@ -18,7 +18,7 @@ type summaryDMChannel struct {
 	ChannelID int64
 }
 
-// summaryDMChannelFor retains successful channel resolutions until restart.
+// summaryDMChannelFor caches nonzero channel IDs until send failure or restart.
 func (g *Gateway) summaryDMChannelFor(participantID string) (summaryDMChannel, error) {
 	// Serialize cache misses as well as map access so concurrent sends cannot
 	// resolve the same participant twice.
@@ -27,11 +27,14 @@ func (g *Gateway) summaryDMChannelFor(participantID string) (summaryDMChannel, e
 	if channel, ok := g.dmChannels[participantID]; ok {
 		return channel, nil
 	}
+	if g.client == nil || g.client.ChannelManager() == nil {
+		return summaryDMChannel{}, fmt.Errorf("send summary DM: Mezon channel manager is unavailable")
+	}
 	channel, err := g.client.ChannelManager().CreateDMChannel(participantID)
 	if err != nil {
 		return summaryDMChannel{}, fmt.Errorf("send summary DM: create DM channel for %s: %w", participantID, err)
 	}
-	if channel == nil {
+	if channel == nil || channel.ChannelId == 0 {
 		return summaryDMChannel{}, fmt.Errorf("send summary DM: no DM channel returned for %s", participantID)
 	}
 	resolved := summaryDMChannel{ClanID: channel.ClanId, ChannelID: channel.ChannelId}
@@ -56,7 +59,7 @@ func (g *Gateway) sendSummaryDM(
 	if err != nil {
 		return nil, err
 	}
-	if g.client == nil || g.client.ChannelManager() == nil {
+	if g.client == nil {
 		return nil, fmt.Errorf("send summary DM: Mezon client is unavailable")
 	}
 
@@ -65,7 +68,7 @@ func (g *Gateway) sendSummaryDM(
 		return nil, err
 	}
 
-	return g.sendSystemMessage(ctx, &rtapi.ChannelMessageSend{
+	ack, err := g.sendSystemMessage(ctx, &rtapi.ChannelMessageSend{
 		ClanId:    dmChannel.ClanID,
 		ChannelId: dmChannel.ChannelID,
 		Content:   string(content),
@@ -73,6 +76,15 @@ func (g *Gateway) sendSummaryDM(
 		IsPublic:  false,
 		Code:      0,
 	})
+	if err != nil {
+		g.dmChannelsMu.Lock()
+		// A concurrent send may already have resolved a different channel.
+		if g.dmChannels[participantID] == dmChannel {
+			delete(g.dmChannels, participantID)
+		}
+		g.dmChannelsMu.Unlock()
+	}
+	return ack, err
 }
 
 // sendSystemMessage is the Go equivalent of the Mezon team's TypeScript

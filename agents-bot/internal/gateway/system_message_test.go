@@ -122,6 +122,105 @@ func TestSendSystemMessageHonorsLimiterDeadline(t *testing.T) {
 	}
 }
 
+func TestSummaryDMChannelCacheMiss(t *testing.T) {
+	for _, channelID := range []int64{456, 0} {
+		t.Run(fmt.Sprint(channelID), func(t *testing.T) {
+			calls := 0
+			const participantID = "2063918275640692736"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v2/apps/authenticate/token":
+					body, _ := proto.Marshal(&mezonapi.Session{Token: testMezonToken(), UserId: 999})
+					_, _ = w.Write(body)
+				case "/mezon.api.Mezon/CreateChannelDesc":
+					calls++
+					request := &mezonapi.CreateChannelDescRequest{}
+					body, _ := io.ReadAll(r.Body)
+					if err := proto.Unmarshal(body, request); err != nil || len(request.UserIds) != 1 || request.UserIds[0] != 2063918275640692736 {
+						t.Errorf("unexpected channel request: %+v err=%v", request, err)
+					}
+					response, _ := proto.Marshal(&mezonapi.ChannelDescription{ClanId: 123, ChannelId: channelID})
+					_, _ = w.Write(response)
+				default:
+					// Keep the SDK socket disconnected so channel creation uses HTTP.
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+			}))
+			defer server.Close()
+			client := testMezonClient(t, server.URL)
+			client.Transport = mezon.TransportWebSocket
+			// Login initializes the channel manager before attempting the socket.
+			if err := client.Login(); err == nil || client.ChannelManager() == nil {
+				t.Fatalf("expected initialized manager with disconnected socket, got %v", err)
+			}
+			g := &Gateway{client: client}
+			for i := 0; i < 2; i++ {
+				got, err := g.summaryDMChannelFor(participantID)
+				cached, exists := g.dmChannels[participantID]
+				if channelID == 0 {
+					if err == nil || exists {
+						t.Fatalf("zero ID accepted or cached: err=%v exists=%v", err, exists)
+					}
+				} else if err != nil || !exists || cached != got || got.ChannelID != channelID || got.ClanID != 123 {
+					t.Fatalf("cache miss did not store channel: got=%+v cached=%+v err=%v", got, cached, err)
+				}
+			}
+			wantCalls := 1
+			if channelID == 0 {
+				wantCalls = 2
+			}
+			if calls != wantCalls {
+				t.Fatalf("create calls=%d, want %d", calls, wantCalls)
+			}
+		})
+	}
+}
+
+func TestSummaryDMSendResultUpdatesCache(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusInternalServerError} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v2/apps/authenticate/token":
+					body, _ := proto.Marshal(&mezonapi.Session{Token: testMezonToken(), UserId: 999})
+					_, _ = w.Write(body)
+				case "/mezon.api.Mezon/SendSystemMessage":
+					w.WriteHeader(status)
+					if status == http.StatusOK {
+						body, _ := proto.Marshal(&rtapi.ChannelMessageAck{ChannelId: 456, MessageId: 789})
+						_, _ = w.Write(body)
+					}
+				default:
+					t.Errorf("unexpected request: %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			const participantID = "2063918275640692736"
+			channel := summaryDMChannel{ChannelID: 456}
+			g := &Gateway{
+				client:           testMezonClient(t, server.URL),
+				cfg:              config.Config{MezonSystemAPIURL: server.URL},
+				systemHTTP:       server.Client(),
+				summaryDMLimiter: rate.NewLimiter(100, 1),
+				dmChannels:       map[string]summaryDMChannel{participantID: channel, "other": {ChannelID: 123}},
+			}
+			_, err := g.sendSummaryDM(context.Background(), participantID, exampleMeetingContent())
+			_, cached := g.dmChannels[participantID]
+			if status == http.StatusOK {
+				if err != nil || !cached {
+					t.Fatalf("successful send lost cache: err=%v cached=%v", err, cached)
+				}
+			} else if err == nil || cached {
+				t.Fatalf("failed send retained cache: err=%v cached=%v", err, cached)
+			}
+			if _, exists := g.dmChannels["other"]; !exists {
+				t.Fatal("unrelated participant removed from cache")
+			}
+		})
+	}
+}
+
 func testMezonToken() string {
 	payload := fmt.Sprintf(`{"exp":%d}`, time.Now().Add(time.Hour).Unix())
 	return "header." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".signature"
