@@ -1,0 +1,28 @@
+name: Agents bot tests
+
+# Warning only: this check is not marked "required" on develop, so a failure
+# shows on the pull request but does not block the merge.
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - "agents-bot/**"
+      - ".github/workflows/agents-bot-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agents-bot
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: agents-bot/go.mod
+          cache-dependency-path: agents-bot/go.sum
+      - name: Run tests
+        run: go test ./...
