@@ -118,7 +118,7 @@ func (b *participantBridge) handlePacket(info rtcagent.TrackInfo, pkt *rtp.Packe
 		packetRTPTicks := uint32(uint64(n) * opusRTPClockRate / PCMSampleRate)
 		transition, recordErr := s.record.sendAllOgg(pkt, packetRTPTicks, time.Now(), !d.started)
 		if transition != nil {
-			logging.L.Info("audiopipeline: started chained participant Ogg stream",
+			logging.L.Info("audiopipeline: participant binding/SSRC changed, continuing Ogg stream",
 				"mid", info.Mid, "user_id", info.UserID,
 				"old_ssrc", transition.oldSSRC, "new_ssrc", transition.newSSRC,
 				"reason", transition.reason)

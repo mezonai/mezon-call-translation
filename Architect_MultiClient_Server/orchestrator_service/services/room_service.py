@@ -137,16 +137,17 @@ class RoomService:
             audio_info = track.audio_info
             if not audio_info:
                 continue
-            # record-service stores the original capture directly as Ogg/Opus,
-            # so this is already the client-playable object; no derivative is
-            # produced anymore.
-            original_filename = audio_info.get("filename")
-            if not original_filename:
+            # record-service now stores the original capture directly as
+            # Ogg/Opus, so "filename" is already client-playable. Tracks
+            # recorded before that change have a raw .pcm "filename"; their
+            # playable Ogg is the old derivative, so prefer it when present.
+            playable_filename = audio_info.get("derivative_object_key") or audio_info.get("filename")
+            if not playable_filename:
                 continue
             file_results.append(
                 AudioTrackInfo(
                     participant_identity=str(track.participant_identity),
-                    filename=original_filename,
+                    filename=playable_filename,
                     started_at_ns=audio_info.get("started_at_ns"),
                     ended_at_ns=audio_info.get("ended_at_ns"),
                 )

@@ -161,7 +161,7 @@ func TestRecordTimeline_LatePacketDoesNotRewindOgg(t *testing.T) {
 	r.close(t0.Add(40 * time.Millisecond))
 }
 
-func TestRecordTimeline_ChainsOggStreamsOnSSRCRotation(t *testing.T) {
+func TestRecordTimeline_SSRCChangeKeepsSingleOggStream(t *testing.T) {
 	r, sink, encoder := newTimelineTest(t)
 	t0 := time.Now()
 	sendOggTestPacket(t, r, encoder, testSSRC, 900000, 960, t0, false)
@@ -170,42 +170,77 @@ func TestRecordTimeline_ChainsOggStreamsOnSSRCRotation(t *testing.T) {
 	if transition == nil || transition.reason != "ssrc_rotation" || transition.oldSSRC != testSSRC || transition.newSSRC != rotatedSSRC {
 		t.Fatalf("transition = %+v", transition)
 	}
-	r.close(t0.Add(20 * time.Millisecond))
-	assertTwoCompleteChains(t, sink.oggData())
+	// Back-to-back packets: no silence across the SSRC change.
+	if got := oggDuration(t, sink.oggData()); got != 40*time.Millisecond {
+		t.Fatalf("Ogg duration = %s, want 40ms", got)
+	}
+	r.close(t0.Add(40 * time.Millisecond))
+	assertSingleLogicalStream(t, sink.oggData())
 	if sink.closeCount != 1 {
 		t.Fatalf("sink close count = %d, want 1", sink.closeCount)
 	}
 }
 
-func TestRecordTimeline_ChainsOnBindingChangeWithReusedSSRC(t *testing.T) {
+func TestRecordTimeline_BindingChangeWithReusedSSRCPadsByArrivalTime(t *testing.T) {
 	r, sink, encoder := newTimelineTest(t)
 	t0 := time.Now()
 	sendOggTestPacket(t, r, encoder, testSSRC, 900000, 960, t0, false)
+	// New binding: unrelated RTP clock (timestamp 5), so the 480ms gap comes
+	// from arrival time (500ms minus the first packet's 20ms).
 	transition := sendOggTestPacket(t, r, encoder, testSSRC, 5, 960, t0.Add(500*time.Millisecond), true)
 	if transition == nil || transition.reason != "binding_change" {
 		t.Fatalf("transition = %+v, want binding_change", transition)
 	}
-	r.close(t0.Add(500 * time.Millisecond))
-	assertTwoCompleteChains(t, sink.oggData())
+	// RTP timing resumes within the new binding.
+	sendOggTestPacket(t, r, encoder, testSSRC, 5+960, 960, t0.Add(520*time.Millisecond), false)
+	if got := oggDuration(t, sink.oggData()); got != 540*time.Millisecond {
+		t.Fatalf("Ogg duration = %s, want 540ms", got)
+	}
+	r.close(t0.Add(520 * time.Millisecond))
+	assertSingleLogicalStream(t, sink.oggData())
 }
 
-func assertTwoCompleteChains(t *testing.T, data []byte) {
+func TestRecordTimeline_ManyBindingChangesDoNotDriftOrChain(t *testing.T) {
+	r, sink, encoder := newTimelineTest(t)
+	now := time.Now()
+	const bindings, packetsPerBinding = 100, 25
+	for b := 0; b < bindings; b++ {
+		ts := uint32(b * 7777) // unrelated RTP clock per binding
+		for i := 0; i < packetsPerBinding; i++ {
+			sendOggTestPacket(t, r, encoder, uint32(testSSRC+b%2), ts, 960, now, i == 0)
+			ts += 960
+			now = now.Add(20 * time.Millisecond)
+		}
+		now = now.Add(500 * time.Millisecond)
+	}
+	// 100 x 500ms audio + 99 x 500ms gaps between bindings.
+	if got, want := oggDuration(t, sink.oggData()), 99500*time.Millisecond; got != want {
+		t.Fatalf("Ogg duration = %s, want %s", got, want)
+	}
+	r.close(now)
+	assertSingleLogicalStream(t, sink.oggData())
+}
+
+// assertSingleLogicalStream checks the recording is one Ogg logical stream:
+// chained streams make decoders drop each link's pre-skip (80ms of real
+// audio) and make duration probes read only the last link.
+func assertSingleLogicalStream(t *testing.T, data []byte) {
 	t.Helper()
 	pages := parseOggPages(t, data)
-	var bos, eos []oggPageInfo
+	var bos, eos int
 	for _, page := range pages {
+		if page.serial != pages[0].serial {
+			t.Fatalf("found serial %d, want only %d", page.serial, pages[0].serial)
+		}
 		if page.headerType&0x02 != 0 {
-			bos = append(bos, page)
+			bos++
 		}
 		if page.headerType&0x04 != 0 {
-			eos = append(eos, page)
+			eos++
 		}
 	}
-	if len(bos) != 2 || len(eos) != 2 {
-		t.Fatalf("BOS=%d EOS=%d, want two complete logical streams", len(bos), len(eos))
-	}
-	if bos[0].serial == bos[1].serial || eos[0].serial != bos[0].serial || eos[1].serial != bos[1].serial {
-		t.Fatalf("invalid chained serials: BOS=%v EOS=%v", bos, eos)
+	if bos != 1 || eos != 1 {
+		t.Fatalf("BOS=%d EOS=%d, want one logical stream", bos, eos)
 	}
 }
 

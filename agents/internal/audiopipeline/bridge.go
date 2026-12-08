@@ -40,9 +40,9 @@ const (
 	minSilenceFrameRTPTicks = RecordOpusSampleRate / 400 // 2.5ms
 )
 
-// Sink receives consecutive fragments of a single physical Ogg object. That
-// object may contain chained logical Ogg streams when an SFU binding/SSRC
-// changes; concatenating the fragments in order produces the complete file.
+// Sink receives consecutive fragments of a single Ogg object holding exactly
+// one logical Opus stream; concatenating the fragments in order produces the
+// complete file.
 type Sink interface {
 	SendOgg(ogg []byte)
 	Close()
@@ -94,9 +94,13 @@ type recordTimeline struct {
 	oggTrack       *oggwriter.Track
 	silenceEncoder opusenc.Encoder
 	silencePCM     []int16
-	ssrc           uint32
-	closed         bool
-	initialized    bool
+	// ssrc is the fixed SSRC of the single Ogg logical stream. inputSSRC is
+	// the SSRC of the most recent incoming RTP packet; it may change across
+	// SFU bindings without starting a new Ogg stream.
+	ssrc        uint32
+	inputSSRC   uint32
+	closed      bool
+	initialized bool
 	// lastRTPTimestamp is the media timestamp of the first sample in the
 	// previous packet. lastPacketRTPTicks is that packet's duration on the
 	// mandatory 48kHz Opus RTP clock.
@@ -158,6 +162,7 @@ func newRecordTimeline(sink Sink, ssrc uint32) (*recordTimeline, error) {
 		silenceEncoder: silenceEncoder,
 		silencePCM:     make([]int16, maxSilenceFrameRTPTicks*RecordOpusChannels),
 		ssrc:           ssrc,
+		inputSSRC:      ssrc,
 		stop:           make(chan struct{}),
 		done:           make(chan struct{}),
 	}
@@ -189,8 +194,12 @@ func (r *recordTimeline) run() {
 }
 
 // sendAllOgg writes the packet's existing Opus payload without re-encoding.
-// A new SFU binding has an unrelated RTP clock, so it starts a chained logical
-// Ogg stream even when the SFU happens to reuse the same SSRC.
+// A new SFU binding (or SSRC) has an unrelated RTP clock, so the gap across
+// that boundary is measured by arrival time and the RTP reference is reset.
+// The packet still goes into the same Ogg logical stream: oggwriter derives
+// granule positions from each Opus packet's TOC, not from RTP timestamps.
+// Starting a new chained stream instead would make decoders drop each
+// link's 80ms pre-skip of real audio and confuse duration probing.
 func (r *recordTimeline) sendAllOgg(
 	pkt *rtp.Packet,
 	packetRTPTicks uint32,
@@ -207,12 +216,12 @@ func (r *recordTimeline) sendAllOgg(
 	}
 
 	var transition *oggStreamTransition
-	if r.initialized && (newBinding || pkt.SSRC != r.ssrc) {
+	if r.initialized && (newBinding || pkt.SSRC != r.inputSSRC) {
 		reason := "ssrc_rotation"
 		if newBinding {
 			reason = "binding_change"
 		}
-		transition = &oggStreamTransition{oldSSRC: r.ssrc, newSSRC: pkt.SSRC, reason: reason}
+		transition = &oggStreamTransition{oldSSRC: r.inputSSRC, newSSRC: pkt.SSRC, reason: reason}
 
 		// RTP timestamps cannot be compared across bindings/SSRC domains. Use
 		// arrival time only at this boundary, accounting for the old packet's
@@ -220,12 +229,12 @@ func (r *recordTimeline) sendAllOgg(
 		previousPacketDuration := time.Duration(r.lastPacketRTPTicks) * time.Second / opusRTPClockRate
 		targetTicks := durationToRTPTicks(now.Sub(r.lastRTPAt) - previousPacketDuration)
 		if err := r.padToTargetLocked(targetTicks); err != nil {
-			return transition, fmt.Errorf("pad before Ogg stream transition: %w", err)
+			return transition, fmt.Errorf("pad before binding/SSRC transition: %w", err)
 		}
-		if err := r.rotateLogicalStreamLocked(pkt.SSRC); err != nil {
-			return transition, err
-		}
+		// Forget the old RTP clock; the gap was just filled from arrival time.
+		r.initialized = false
 	}
+	r.inputSSRC = pkt.SSRC
 
 	if r.initialized {
 		endOfLastPacket := r.lastRTPTimestamp + r.lastPacketRTPTicks
@@ -263,7 +272,10 @@ func (r *recordTimeline) sendAllOgg(
 		}
 	}
 
-	if err := r.oggTrack.WriteRTP(pkt); err != nil {
+	// The Ogg track accepts exactly one SSRC; Opus payloads don't depend on it.
+	out := *pkt
+	out.SSRC = r.ssrc
+	if err := r.oggTrack.WriteRTP(&out); err != nil {
 		return transition, fmt.Errorf("mux real RTP packet: %w", err)
 	}
 	r.initialized = true
@@ -272,31 +284,6 @@ func (r *recordTimeline) sendAllOgg(
 	r.lastRTPAt = now
 	r.paddedRTPTicksSinceLastRTP = 0
 	return transition, nil
-}
-
-func (r *recordTimeline) rotateLogicalStreamLocked(newSSRC uint32) error {
-	newSilenceEncoder, err := opusenc.New(RecordOpusSampleRate, RecordOpusChannels)
-	if err != nil {
-		return fmt.Errorf("create silence encoder for Ogg stream transition: %w", err)
-	}
-	newWriter, newTrack, err := newOggLogicalStream(r.sink, newSSRC)
-	if err != nil {
-		return fmt.Errorf("create chained Ogg stream for SSRC %d: %w", newSSRC, err)
-	}
-	if err := r.oggWriter.Close(); err != nil {
-		return fmt.Errorf("finalize Ogg stream for SSRC %d: %w", r.ssrc, err)
-	}
-
-	r.oggWriter = newWriter
-	r.oggTrack = newTrack
-	r.silenceEncoder = newSilenceEncoder
-	r.ssrc = newSSRC
-	r.initialized = false
-	r.lastRTPTimestamp = 0
-	r.lastPacketRTPTicks = 0
-	r.paddedRTPTicksSinceLastRTP = 0
-	r.lastRTPAt = time.Time{}
-	return nil
 }
 
 func (r *recordTimeline) onTick(now time.Time) error {
@@ -409,7 +396,7 @@ func (b *Bridge) HandlePacket(info rtcagent.TrackInfo, pkt *rtp.Packet) {
 		packetRTPTicks := uint32(uint64(n) * opusRTPClockRate / PCMSampleRate)
 		transition, recordErr := s.record.sendAllOgg(pkt, packetRTPTicks, time.Now(), false)
 		if transition != nil {
-			logging.L.Info("audiopipeline: started chained Ogg stream",
+			logging.L.Info("audiopipeline: RTP binding/SSRC changed, continuing Ogg stream",
 				"mid", info.Mid, "user_id", info.UserID,
 				"old_ssrc", transition.oldSSRC, "new_ssrc", transition.newSSRC,
 				"reason", transition.reason)
