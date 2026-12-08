@@ -11,6 +11,7 @@ func TestSummaryDMEnabled(t *testing.T) {
 	t.Setenv("GATEWAY_PORT", "8003")
 	t.Setenv("MEETING_TIMEZONE", "Asia/Ho_Chi_Minh")
 	t.Setenv("MEETING_DETAIL_BASE_URL", "https://example.com/room")
+	t.Setenv("INTERNAL_API_SECRET", "test-internal-key")
 	for _, tc := range []struct {
 		value   string
 		want    bool
@@ -34,6 +35,24 @@ func TestSummaryDMEnabled(t *testing.T) {
 				t.Fatalf("enabled=%v err=%v, want %v", cfg.SummaryDMEnabled, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestSummaryDMRequiresInternalAPISecret(t *testing.T) {
+	t.Setenv("MEZON_BOT_ID", "test-bot")
+	t.Setenv("MEZON_BOT_TOKEN", "test-secret")
+	t.Setenv("MEETING_DETAIL_BASE_URL", "https://example.com/room")
+	t.Setenv("INTERNAL_API_SECRET", "")
+	t.Setenv("SUMMARY_DM_ENABLED", "false")
+	if _, err := FromEnv(); err != nil {
+		t.Fatalf("disabled summary DMs should start without a key: %v", err)
+	}
+	t.Setenv("SUMMARY_DM_ENABLED", "true")
+	for _, secret := range []string{"", "  "} {
+		t.Setenv("INTERNAL_API_SECRET", secret)
+		if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "INTERNAL_API_SECRET") {
+			t.Fatalf("expected missing internal API key error, got %v", err)
+		}
 	}
 }
 
@@ -66,6 +85,7 @@ func TestMezonSendRate(t *testing.T) {
 func TestMeetingDetailURL(t *testing.T) {
 	t.Setenv("MEZON_BOT_ID", "test-bot")
 	t.Setenv("MEZON_BOT_TOKEN", "test-secret")
+	t.Setenv("INTERNAL_API_SECRET", "test-internal-key")
 	t.Setenv("GATEWAY_PORT", "8003")
 	t.Setenv("MEETING_TIMEZONE", "Asia/Ho_Chi_Minh")
 	for _, tc := range []struct {

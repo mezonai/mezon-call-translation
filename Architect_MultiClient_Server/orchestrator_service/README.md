@@ -150,7 +150,7 @@ python -m unittest discover -s orchestrator_service/tests -t . -v
 - Mock the database and external services; see `tests/test_track_counts.py`.
 - Dummy values for required settings are set in `tests/__init__.py`.
 
-GitHub Actions runs these tests on pull requests into `develop` that touch this service (`.github/workflows/orchestrator-tests.yml`). A failure is shown on the pull request but does not block the merge.
+GitHub Actions runs these tests on pull requests into `develop`, `main` và `release*` that touch this service (`.github/workflows/orchestrator-tests.yml`). A failure is shown on the pull request but does not block the merge.
 
 Coverage is currently limited to participant and track counting.
 

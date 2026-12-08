@@ -35,7 +35,7 @@ All via environment variables (`internal/config/config.go`), loaded from a `.env
 | `MEZON_TLS_INSECURE` | no | `false` | Skip TLS certificate verification — only for dev self-signed certs. |
 | `GATEWAY_PORT` | no | `8003` | Port the internal HTTP API listens on. |
 | `ORCHESTRATOR_BASE_URL` | no | `http://localhost:8002` | Base URL used to POST forwarded chat to `orchestrator_service`. |
-| `INTERNAL_API_SECRET` | no | `""` (unset) | Bearer token sent as `Authorization` on the orchestrator push call, if set. |
+| `INTERNAL_API_SECRET` | when summary DMs enabled | `""` (unset) | Shared Bearer secret for orchestrator chat push and summary DM claim and result calls. Set the same value in both services. |
 | `MEZON_SYSTEM_API_URL` | no | `http://127.0.0.1:7350` | Base URL of the Mezon API HTTP listener that exposes `SendSystemMessage`. |
 | `SUMMARY_DM_ENABLED` | no | `false` | Enable the summary SSE notifier and DM delivery. Restart after changing; events emitted while disabled are not replayed. |
 | `SUMMARY_DM_RATE_PER_SEC` | no | `100` | Positive integer limiting SendSystemMessage requests per second across all rooms in this agents-bot process. Burst allowance is one. Restart after changing. |
@@ -78,6 +78,12 @@ internal/logging/             process-wide slog logger
 ```
 
 ## Design notes / caveats
+
+Summary DM delivery is coordinated by orchestrator's PostgreSQL `summary_dm_deliveries` table, keyed by room UUID and recipient ID. Apply orchestrator's `008_summary_dm_deliveries` migration before deploying this bot version. From `Architect_MultiClient_Server/orchestrator_service`, run `alembic -c alembic.ini upgrade head` using the deployment's database configuration.
+
+The bot calls authenticated `POST /api/v2/rooms/{room_id}/summary-dm/claim` with the eligible recipient IDs and sends only to the returned IDs. Each outcome is reported to `/summary-dm/result`. Both endpoints use `INTERNAL_API_SECRET` as a Bearer credential. A claim failure stops delivery for that event. Failed deliveries and pending claims older than 10 minutes are eligible when another claim arrives. If a successful send is never recorded, an expired claim can lead to a duplicate DM.
+
+The PostgreSQL integration tests use an isolated schema in a test database configured through `SUMMARY_DM_TEST_DATABASE_URL` (an asyncpg SQLAlchemy URL). From `Architect_MultiClient_Server`, run `python -m unittest orchestrator_service.tests.test_summary_dm_deliveries orchestrator_service.tests.test_summary_dm_api -v` with the orchestrator dependencies installed.
 
 - **One long-lived process, not a per-room subprocess.** Unlike `agents/cmd/agent` (one process per call, spawned by `agents/cmd/worker-manager`), `agents-bot` logs into Mezon once and stays up for as long as the deployment runs; it multiplexes every concurrently active room through its own event handlers and a `room_name -> RoomInfo` map guarded by a mutex (see `internal/config`'s package doc and `Gateway.activeRooms`).
 - **Passive-only user cache, and it can only know what it has seen.** `internal/userresolver`'s package doc explains why: the SDK's `Users.Fetch` only opens DM channels and never returns username/display_name, so the cache is populated solely by observing `VoiceJoinedEvent` and channel messages. A user who joins voice but never speaks still resolves (coarser voice-only name); a user `agents-bot` has never seen in either event returns not-found. Voice data never overwrites a richer chat-derived entry (see `CacheFromVoiceJoined`'s fill-if-empty policy).
