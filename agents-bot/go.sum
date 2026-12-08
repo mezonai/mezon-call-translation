@@ -4,7 +4,9 @@ github.com/gorilla/websocket v1.5.3 h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aN
 github.com/gorilla/websocket v1.5.3/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=
 github.com/joho/godotenv v1.5.1 h1:7eLL/+HRGLY0ldzfGMeQkb7vMd0as4CfYvUVzLqw0N0=
 github.com/joho/godotenv v1.5.1/go.mod h1:f4LDr5Voq0i2e/R5DDNOoa2zzDfwtkZa6DnEwAbqwq4=
-github.com/quangledang23/mezon-sdk-go v0.2.6 h1:9y6TqNdCqoc8UHIzpVtVO1no+ZTOVc+hrkcmIcJIpXY=
-github.com/quangledang23/mezon-sdk-go v0.2.6/go.mod h1:av1ZBxUWHFblYlyJuyXrIvghT5+kGSMrR9zjDv+W7fQ=
+github.com/quangledang23/mezon-sdk-go v0.4.1 h1:pGOad5FqTd3m7b95mb/b9Q82l6EBTVtqBhih9Z3X450=
+github.com/quangledang23/mezon-sdk-go v0.4.1/go.mod h1:av1ZBxUWHFblYlyJuyXrIvghT5+kGSMrR9zjDv+W7fQ=
+golang.org/x/time v0.14.0 h1:MRx4UaLrDotUKUdCIqzPC48t1Y9hANFKIRpNx+Te8PI=
+golang.org/x/time v0.14.0/go.mod h1:eL/Oa2bBBK0TkX57Fyni+NgnyQQN4LitPmob2Hjnqw4=
 google.golang.org/protobuf v1.36.11 h1:fV6ZwhNocDyBLK0dj+fg8ektcVegBBuEolpbTQyBNVE=
 google.golang.org/protobuf v1.36.11/go.mod h1:HTf+CrKn2C3g5S8VImy6tdcUvCska2kB7j23XfzDpco=
