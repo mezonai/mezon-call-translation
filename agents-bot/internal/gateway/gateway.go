@@ -14,6 +14,7 @@ import (
 
 	mezon "github.com/quangledang23/mezon-sdk-go"
 	mezonapi "github.com/quangledang23/mezon-sdk-go/api"
+	"golang.org/x/time/rate"
 
 	"github.com/mezonai/mezon-call-translation/agents-bot/internal/config"
 	"github.com/mezonai/mezon-call-translation/agents-bot/internal/logging"
@@ -32,11 +33,14 @@ type orchestratorAPI interface {
 
 // Gateway is the main service struct.
 type Gateway struct {
-	cfg         config.Config
-	client      *mezon.MezonClient
-	orch        orchestratorAPI
-	summaryOrch *orchestratorclient.Client
-	systemHTTP  *http.Client
+	cfg              config.Config
+	client           *mezon.MezonClient
+	orch             orchestratorAPI
+	summaryOrch      *orchestratorclient.Client
+	systemHTTP       *http.Client
+	summaryDMLimiter *rate.Limiter
+	dmChannelsMu     sync.Mutex
+	dmChannels       map[string]summaryDMChannel // keyed by participant ID, scoped to this bot.
 
 	// activeRooms maps room_name (SFU numeric id as string) → RoomInfo.
 	// The agent registers its room here so the gateway knows which
@@ -71,12 +75,14 @@ func New(cfg config.Config) (*Gateway, error) {
 
 	orchClient := orchestratorclient.New(cfg.OrchestratorBaseURL, cfg.InternalAPISecret)
 	g := &Gateway{
-		cfg:         cfg,
-		client:      client,
-		orch:        orchClient,
-		summaryOrch: orchClient,
-		systemHTTP:  &http.Client{Timeout: 10 * time.Second},
-		activeRooms: make(map[string]*RoomInfo),
+		cfg:              cfg,
+		client:           client,
+		orch:             orchClient,
+		summaryOrch:      orchClient,
+		systemHTTP:       &http.Client{Timeout: 10 * time.Second},
+		summaryDMLimiter: rate.NewLimiter(rate.Limit(cfg.MezonSendRate), 1),
+		dmChannels:       make(map[string]summaryDMChannel),
+		activeRooms:      make(map[string]*RoomInfo),
 	}
 
 	g.registerEventHandlers()

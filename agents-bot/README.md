@@ -38,11 +38,14 @@ All via environment variables (`internal/config/config.go`), loaded from a `.env
 | `INTERNAL_API_SECRET` | no | `""` (unset) | Bearer token sent as `Authorization` on the orchestrator push call, if set. |
 | `MEZON_SYSTEM_API_URL` | no | `http://127.0.0.1:7350` | Base URL of the Mezon API HTTP listener that exposes `SendSystemMessage`. |
 | `SUMMARY_DM_ENABLED` | no | `false` | Enable the summary SSE notifier and DM delivery. Restart after changing; events emitted while disabled are not replayed. |
+| `SUMMARY_DM_RATE_PER_SEC` | no | `100` | Positive integer limiting SendSystemMessage requests per second across all rooms in this agents-bot process. Burst allowance is one. Restart after changing. |
 | `MEETING_DETAIL_BASE_URL` | when summary DMs enabled | None | Recipient-accessible frontend URL prefix; the room UUID is appended. Required and validated at startup when `SUMMARY_DM_ENABLED=true`. Put the real environment-specific URL in the server's uncommitted `.env`; replace the example placeholder. |
 | `MEETING_TIMEZONE` | no | `Asia/Ho_Chi_Minh` | IANA timezone for meeting timestamps in the summary DM. |
 | `LOG_LEVEL` | no | `info` | Any `log/slog`-parseable level string. |
 
 ## Running standalone
+
+Summary delivery caches each participant's DM clan and nonzero channel IDs in memory, avoiding repeated `CreateDMChannel` calls. A send error removes that participant's cached channel, and restart clears the cache. The shared send limiter covers `SendSystemMessage` HTTP calls within one process. Channel creation and other SDK calls have separate behavior and are outside this limiter.
 
 ```bash
 go build ./cmd/agents-bot
