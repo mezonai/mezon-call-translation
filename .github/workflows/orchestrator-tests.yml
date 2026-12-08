@@ -4,7 +4,7 @@ name: Orchestrator tests
 # shows on the pull request but does not block the merge.
 on:
   pull_request:
-    branches: [develop]
+    branches: [develop, main, "release**"]
     paths:
       - "Architect_MultiClient_Server/orchestrator_service/**"
       - ".github/workflows/orchestrator-tests.yml"

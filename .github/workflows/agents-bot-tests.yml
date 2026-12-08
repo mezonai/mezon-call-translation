@@ -4,7 +4,7 @@ name: Agents bot tests
 # shows on the pull request but does not block the merge.
 on:
   pull_request:
-    branches: [develop]
+    branches: [develop, main, "release**"]
     paths:
       - "agents-bot/**"
       - ".github/workflows/agents-bot-tests.yml"
