@@ -37,6 +37,7 @@ type Config struct {
 	MeetingDetailBaseURL string
 	MeetingTimezone      string
 	SummaryDMEnabled     bool
+	MezonSendRate        int // SendSystemMessage requests per second.
 }
 
 func FromEnv() (Config, error) {
@@ -73,6 +74,10 @@ func FromEnv() (Config, error) {
 		return Config{}, fmt.Errorf("config: invalid SUMMARY_DM_ENABLED: %w", err)
 	}
 	cfg.SummaryDMEnabled = enabled
+	cfg.MezonSendRate, err = strconv.Atoi(getEnv("MezonSendRate", "100"))
+	if err != nil || cfg.MezonSendRate < 1 {
+		return Config{}, fmt.Errorf("config: MezonSendRate must be a positive integer (requests per second)")
+	}
 	if _, err := time.LoadLocation(cfg.MeetingTimezone); err != nil {
 		return Config{}, fmt.Errorf("config: invalid MEETING_TIMEZONE: %w", err)
 	}

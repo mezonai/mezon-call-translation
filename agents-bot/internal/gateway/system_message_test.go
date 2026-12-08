@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	mezon "github.com/quangledang23/mezon-sdk-go"
 	mezonapi "github.com/quangledang23/mezon-sdk-go/api"
 	"github.com/quangledang23/mezon-sdk-go/rtapi"
+	"golang.org/x/time/rate"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mezonai/mezon-call-translation/agents-bot/internal/config"
@@ -64,9 +66,10 @@ func TestSendSystemMessageProtobufHTTP(t *testing.T) {
 	defer server.Close()
 
 	g := &Gateway{
-		client:     testMezonClient(t, server.URL),
-		cfg:        config.Config{MezonSystemAPIURL: server.URL},
-		systemHTTP: server.Client(),
+		client:           testMezonClient(t, server.URL),
+		cfg:              config.Config{MezonSystemAPIURL: server.URL},
+		systemHTTP:       server.Client(),
+		summaryDMLimiter: rate.NewLimiter(100, 1),
 	}
 	encodedContent, err := encodeMeetingContent(exampleMeetingContent())
 	if err != nil {
@@ -86,6 +89,36 @@ func TestSendSystemMessageProtobufHTTP(t *testing.T) {
 	}
 	if authCalls != 1 || g.client.SessionToken() != token {
 		t.Fatal("SDK session was not obtained before HTTP send")
+	}
+}
+
+func TestSummaryDMChannelUsesCachedIDs(t *testing.T) {
+	want := summaryDMChannel{ClanID: 123, ChannelID: 456}
+	g := &Gateway{dmChannels: map[string]summaryDMChannel{"participant": want}}
+	// A cache hit must succeed without an SDK client or network access.
+	for i := 0; i < 2; i++ {
+		got, err := g.summaryDMChannelFor("participant")
+		if err != nil || got != want {
+			t.Fatalf("channel=%+v err=%v, want %+v", got, err, want)
+		}
+	}
+}
+
+func TestSendSystemMessageHonorsLimiterDeadline(t *testing.T) {
+	limiter := rate.NewLimiter(1, 1)
+	if !limiter.Allow() {
+		t.Fatal("initial permit unavailable")
+	}
+	g := &Gateway{
+		cfg:              config.Config{MezonSystemAPIURL: "http://example.com"},
+		systemHTTP:       &http.Client{},
+		summaryDMLimiter: limiter,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	_, err := g.sendSystemMessage(ctx, &rtapi.ChannelMessageSend{ChannelId: 456})
+	if err == nil || !strings.Contains(err.Error(), "wait for rate limit") {
+		t.Fatalf("expected limiter to stop send before authentication, got %v", err)
 	}
 }
 
@@ -119,7 +152,7 @@ func TestSessionRenewalFailurePreventsSend(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer server.Close()
-	g := &Gateway{client: testMezonClient(t, server.URL), cfg: config.Config{MezonSystemAPIURL: server.URL}, systemHTTP: server.Client()}
+	g := &Gateway{client: testMezonClient(t, server.URL), cfg: config.Config{MezonSystemAPIURL: server.URL}, systemHTTP: server.Client(), summaryDMLimiter: rate.NewLimiter(100, 1)}
 	_, err := g.sendSystemMessage(context.Background(), &rtapi.ChannelMessageSend{ChannelId: 456})
 	if err == nil || sends != 0 {
 		t.Fatalf("err=%v sends=%d", err, sends)

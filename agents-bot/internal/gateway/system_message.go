@@ -13,6 +13,35 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+type summaryDMChannel struct {
+	ClanID    int64
+	ChannelID int64
+}
+
+// summaryDMChannelFor retains successful channel resolutions until restart.
+func (g *Gateway) summaryDMChannelFor(participantID string) (summaryDMChannel, error) {
+	// Serialize cache misses as well as map access so concurrent sends cannot
+	// resolve the same participant twice.
+	g.dmChannelsMu.Lock()
+	defer g.dmChannelsMu.Unlock()
+	if channel, ok := g.dmChannels[participantID]; ok {
+		return channel, nil
+	}
+	channel, err := g.client.ChannelManager().CreateDMChannel(participantID)
+	if err != nil {
+		return summaryDMChannel{}, fmt.Errorf("send summary DM: create DM channel for %s: %w", participantID, err)
+	}
+	if channel == nil {
+		return summaryDMChannel{}, fmt.Errorf("send summary DM: no DM channel returned for %s", participantID)
+	}
+	resolved := summaryDMChannel{ClanID: channel.ClanId, ChannelID: channel.ChannelId}
+	if g.dmChannels == nil {
+		g.dmChannels = make(map[string]summaryDMChannel)
+	}
+	g.dmChannels[participantID] = resolved
+	return resolved, nil
+}
+
 // sendSummaryDM resolves the participant's Mezon DM channel and sends the
 // completed meeting summary as a system message.
 func (g *Gateway) sendSummaryDM(
@@ -31,17 +60,14 @@ func (g *Gateway) sendSummaryDM(
 		return nil, fmt.Errorf("send summary DM: Mezon client is unavailable")
 	}
 
-	dmChannel, err := g.client.ChannelManager().CreateDMChannel(participantID)
+	dmChannel, err := g.summaryDMChannelFor(participantID)
 	if err != nil {
-		return nil, fmt.Errorf("send summary DM: create DM channel for %s: %w", participantID, err)
-	}
-	if dmChannel == nil || dmChannel.ChannelId == 0 {
-		return nil, fmt.Errorf("send summary DM: no DM channel returned for %s", participantID)
+		return nil, err
 	}
 
 	return g.sendSystemMessage(ctx, &rtapi.ChannelMessageSend{
-		ClanId:    dmChannel.ClanId,
-		ChannelId: dmChannel.ChannelId,
+		ClanId:    dmChannel.ClanID,
+		ChannelId: dmChannel.ChannelID,
 		Content:   string(content),
 		Mode:      int32(mezon.StreamModeDM),
 		IsPublic:  false,
@@ -76,6 +102,14 @@ func (g *Gateway) sendSystemMessage(
 	}
 	req.Header.Set("Content-Type", "application/proto")
 	req.Header.Set("Accept", "application/proto")
+	if g.summaryDMLimiter == nil {
+		return nil, fmt.Errorf("send system message: rate limiter is unavailable")
+	}
+	// All summary sends share this limiter. Burst 1 spaces permits at the
+	// configured number of requests per second, including across rooms.
+	if err := g.summaryDMLimiter.Wait(ctx); err != nil {
+		return nil, fmt.Errorf("send system message: wait for rate limit: %w", err)
+	}
 
 	// This raw HTTP call bypasses SDK request guards. Obtain a valid session
 	// immediately before sending rather than using a cached clan token copy.
