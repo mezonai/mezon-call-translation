@@ -87,7 +87,7 @@ def create_retry_logger(
         attempt = retry_state.attempt_number
         attempt_str = f"{attempt}/{max_attempts}" if max_attempts else f"{attempt}"
         room_tag = f"[Room: {room_id}] " if room_id else ""
-        target_logger.error(
+        target_logger.warning(
             f"{room_tag}Retrying {action} (attempt {attempt_str}) in {sleep_sec:.1f}s "
             f"due to {type(exc).__name__}: {exc}"
         )

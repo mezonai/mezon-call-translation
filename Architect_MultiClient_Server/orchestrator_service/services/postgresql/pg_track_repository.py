@@ -99,7 +99,7 @@ class PgTrackRepository:
                 await session.execute(stmt)
                 await session.commit()
         except Exception as e:
-            logger.error(f"Failed to create track placeholder: {e}")
+            logger.error(f"Failed to create track placeholder: room_id={room_ref_id}, track={record_id}: {e}")
 
     async def save_track_metadata(  # type: ignore[explicit-any]
         self,
@@ -154,7 +154,7 @@ class PgTrackRepository:
                 logger.info(f"📝 Track metadata saved: id(record)={record_id}")
                 return _track_to_dict(track)
         except Exception as e:
-            logger.error(f"Failed to save track metadata: {e}")
+            logger.error(f"Failed to save track metadata: room_id={room_ref_id}, track={record_id}: {e}")
             return None
 
     async def complete_track_with_vad_duration(
@@ -191,6 +191,6 @@ class PgTrackRepository:
                 await session.commit()
                 return updated_track
 
-            except Exception:
-                logger.error("Failed to complete track with VAD duration")
+            except Exception as e:
+                logger.warning(f"Failed to complete track {track_ref_id} with VAD duration: {e}")
                 return None

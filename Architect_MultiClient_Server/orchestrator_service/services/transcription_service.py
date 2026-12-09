@@ -104,7 +104,7 @@ class TranscriptionService:
             return True
 
         except Exception as e:
-            logger.error(f"✗ Redis enqueue failed: {e}")
+            logger.error(f"✗ Redis enqueue failed: room_id={room_ref_id}, track={recording_id}: {e}")
             return False
 
     async def final_room(self, room_name: str, room_id: str) -> bool:
@@ -137,7 +137,7 @@ class TranscriptionService:
 
             return True
         except Exception as e:
-            logger.exception("Failed to end room transcription: %s", e)
+            logger.exception("Failed to end room transcription for room %s: %s", room_id, e)
             return False
 
     async def start_room(self, room_id: str, room_name: str) -> bool:

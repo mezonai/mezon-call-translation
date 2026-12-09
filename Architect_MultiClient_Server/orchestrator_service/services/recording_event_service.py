@@ -88,6 +88,14 @@ class RecordingEventService:
             return RecordingEventResponse(received=True, action="recording_started")
 
         if payload.event == "recording.completed":
+            # record-service lost part of the audio but still had enough to complete the file
+            if any(a.reason == "upload_failed" for a in payload.quality_annotations):
+                logger.error(
+                    f"❌ Recording truncated, some audio was not stored: room_id={room_ref_id}, "
+                    f"recording_id={payload.recording_id}, participant_identity={payload.participant_identity}, "
+                    f"raw_bytes_received={payload.raw_bytes_received}",
+                    extra={"alert_key": f"recording_truncated:{room_ref_id}"},
+                )
             await self.transcription_service.handle_recording_completed(
                 recording_id=payload.recording_id,
                 track_id=payload.track_id,
@@ -114,6 +122,14 @@ class RecordingEventService:
             return RecordingEventResponse(received=True, action="recording_completed")
 
         if payload.event == "recording.failed":
+            # No bytes received means nothing was lost, e.g. someone joined and left at once
+            log_failure = logger.error if payload.raw_bytes_received > 0 else logger.warning
+            log_failure(
+                f"❌ Recording failed: room_id={room_ref_id}, recording_id={payload.recording_id}, "
+                f"participant_identity={payload.participant_identity}, "
+                f"raw_bytes_received={payload.raw_bytes_received}",
+                extra={"alert_key": f"recording_failed:{room_ref_id}"},
+            )
             await self.track_repo.save_track_metadata(
                 record_id=payload.recording_id,
                 track_id=payload.track_id,

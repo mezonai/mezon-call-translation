@@ -221,7 +221,7 @@ class SummaryService:
                 title=sanitize_title(result.title),
             )
         except Exception as e:
-            logger.error(f"Failed to generate overall summary for room_id={room_id}: {e}")
+            logger.warning(f"Failed to generate overall summary for room_id={room_id}: {e}")
             raise ValueError(f"Failed to generate overall summary for room_id={room_id}: {e}") from e
 
     async def retry_overall_summary_only(self, room_id: str, language: str = "Vietnamese") -> dict[str, Any]:  # type: ignore[explicit-any]
@@ -309,7 +309,7 @@ class SummaryService:
                             }
                         )
             except Exception as e:
-                logger.error(f"Error processing track {track.id}: {e}")
+                logger.error(f"Error processing track {track.id} of room {room_id}: {e}")
                 continue
 
         if not all_segments:
@@ -359,7 +359,7 @@ class SummaryService:
         try:
             await self.pg_transcript_repo.update_room_participants(room_id, room_participants)
         except Exception as e:
-            logger.error(f"Failed to save speech durations to database: {e}")
+            logger.error(f"Failed to save speech durations for room {room_id}: {e}")
 
         # full_text is used for LLM summarization.
         # It can be a long string, but we keep it as is for now since it's needed for the summary generation step.
@@ -386,7 +386,7 @@ class SummaryService:
                 logger.error(f"Failed to save summary for room: {room_id}")
                 return None
         except Exception as e:
-            logger.error(f"Failed to save summary to DB: {e}")
+            logger.error(f"Failed to save summary to DB for room {room_id}: {e}")
             return None
 
         # 6. Correct transcript via LLM
@@ -419,7 +419,7 @@ class SummaryService:
                 await self.light_summary_service.process_room_by_id(room_id, language=self.config.language)
             except Exception as e:
                 if isinstance(e, TopicCompletionNotFoundError) or "Cannot find completed topic from start_idx" in str(e):
-                    logger.error(
+                    logger.warning(
                         f"Cannot find completed topic from start_idx in light summary for room {room_id}: {e}. "
                         f"Falling back to normal summary flow."
                     )
@@ -434,7 +434,7 @@ class SummaryService:
                         saved_id=saved_id,
                     )
 
-                logger.warning(f"Section processing failed for room {room_id}: {e}. Creating outbox task.")
+                logger.error(f"Section processing failed for room {room_id}: {e}. Creating outbox task.")
                 outbox_created = await self.outbox_repo.add_retry_summarization_task_to_outbox(
                     room_id=str(room_id), retry_type=RetryType.SECTIONS, error_msg=str(e)
                 )
@@ -449,7 +449,7 @@ class SummaryService:
                 # Phase 2: Overall context
                 summary_data = await self.generate_overall_summary(room_id, language=self.config.language)
             except Exception as e:
-                logger.warning(f"Overall summary failed for room {room_id}: {e}. Creating outbox task.")
+                logger.error(f"Overall summary failed for room {room_id}: {e}. Creating outbox task.")
                 outbox_created = await self.outbox_repo.add_retry_summarization_task_to_outbox(
                     room_id=str(room_id), retry_type=RetryType.OVERALL_CONTEXT, error_msg=str(e)
                 )
@@ -513,15 +513,17 @@ class SummaryService:
         saved_id: str | None,
     ) -> dict[str, Any]:  # type: ignore[explicit-any]
         summary_data_result = None
+        summary_error = "empty LLM result"
 
         try:
             summary_prompt = build_prompt_summary(full_text, self.config.language)
             summary_data_result = await self._call_llm_with_fallback(summary_prompt, SummaryResult, room_id=str(room_id))
         except Exception as e:
-            logger.warning(f"Summary task failed for room {room_id}: {e}")
+            summary_error = f"{type(e).__name__}: {e}"
 
         # If summary failed -> Outbox SUMMARY
         if not summary_data_result:
+            logger.error(f"Summary failed for room {room_id}: {summary_error}. Creating outbox task.")
             outbox_created = await self.outbox_repo.add_retry_summarization_task_to_outbox(
                 room_id=str(room_id), retry_type=RetryType.SUMMARY, error_msg="Summary failed"
             )
@@ -658,7 +660,7 @@ class SummaryService:
                 return summary_data
             except Exception as e:
                 if isinstance(e, TopicCompletionNotFoundError) or "Cannot find completed topic from start_idx" in str(e):
-                    logger.error(
+                    logger.warning(
                         f"Cannot find completed topic during light summary retry for room {room_id}: {e}. "
                         f"Falling back to normal summary flow."
                     )
