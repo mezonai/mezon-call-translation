@@ -59,7 +59,6 @@ class RecordingEventLogTest(unittest.IsolatedAsyncioTestCase):
     async def handle(self, payload: MagicMock) -> MagicMock:
         service = recording_service()
         service.transcription_service = AsyncMock()
-        service.audio_derivative_service = AsyncMock()
         with patch(f"{RECORDING_MODULE}.logger") as logger:
             await service.handle_recording_event(payload)
         return logger
@@ -88,23 +87,6 @@ class RecordingEventLogTest(unittest.IsolatedAsyncioTestCase):
 
         logger.error.assert_not_called()
 
-    async def test_derivative_failed_is_an_error(self) -> None:
-        payload = MagicMock(event="derivative.failed", recording_id=TRACK_ID, error="ffmpeg")
-
-        with patch(f"{RECORDING_MODULE}.logger") as logger:
-            await recording_service().handle_derivative_event(payload)
-
-        message = only_message(logger.error)
-        self.assertIn(ROOM_ID, message)
-        self.assertIn("ffmpeg", message)
-
-    async def test_derivative_completed_is_not_an_error(self) -> None:
-        payload = MagicMock(event="derivative.completed", recording_id=TRACK_ID)
-
-        with patch(f"{RECORDING_MODULE}.logger") as logger:
-            await recording_service().handle_derivative_event(payload)
-
-        logger.error.assert_not_called()
 
 
 def save_service():  # type: ignore[no-untyped-def]

@@ -147,25 +147,17 @@ class RoomService:
             audio_info = track.audio_info
             if not audio_info:
                 continue
-            # "filename" here is the client-playable derivative (OGG/Opus),
-            # not the raw PCM capture (audio-ingestion PLAN.md D28) -- same
-            # field name/shape as before on purpose, so nothing downstream
-            # needs to change, it just now points at something the client
-            # can actually play instead of headerless raw PCM (D6). Written
-            # by audio-processing-service's derivative.completed report,
-            # see pg_track_repository.py::update_track_derivative. Skip the
-            # track entirely (rather than fall back to the raw filename) if
-            # the derivative isn't ready yet -- a raw PCM path isn't
-            # something the client can use either way, so there is nothing
-            # correct to show until it exists (D19: client polls this API
-            # again after room_record_done fires).
-            derivative_filename = audio_info.get("derivative_object_key")
-            if not derivative_filename:
+            # record-service now stores the original capture directly as
+            # Ogg/Opus, so "filename" is already client-playable. Tracks
+            # recorded before that change have a raw .pcm "filename"; their
+            # playable Ogg is the old derivative, so prefer it when present.
+            playable_filename = audio_info.get("derivative_object_key") or audio_info.get("filename")
+            if not playable_filename:
                 continue
             file_results.append(
                 AudioTrackInfo(
                     participant_identity=str(track.participant_identity),
-                    filename=derivative_filename,
+                    filename=playable_filename,
                     started_at_ns=audio_info.get("started_at_ns"),
                     ended_at_ns=audio_info.get("ended_at_ns"),
                 )

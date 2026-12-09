@@ -13,6 +13,7 @@ from orchestrator_service.api.v2.endpoints.room_registry_api import router as ro
 from orchestrator_service.api.v2.endpoints.sse_chat_external_api import router as sse_chat_external_router
 from orchestrator_service.api.v2.endpoints.sse_metadata_api import router as sse_metadata_router
 from orchestrator_service.api.v2.endpoints.summary_api import client_router as summary_client_router
+from orchestrator_service.api.v2.endpoints.summary_dm_api import router as summary_dm_router
 from orchestrator_service.api.v2.endpoints.transcript_api import router as transcript_router
 
 api_router = APIRouter()
@@ -26,6 +27,7 @@ api_router.include_router(queue_router)  # Has prefix="/api/queue"
 api_router.include_router(room_router)  # Has prefix="/api/transcripts/rooms"
 api_router.include_router(room_registry_router)  # Has prefix="/api/room-registry"
 api_router.include_router(summary_client_router)
+api_router.include_router(summary_dm_router)
 api_router.include_router(recording_events_router, tags=["recording events"])
 api_router.include_router(transcript_router)
 
