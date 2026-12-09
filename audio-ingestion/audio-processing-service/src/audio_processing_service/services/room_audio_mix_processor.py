@@ -11,12 +11,19 @@ reported by record-service as recording.completed (or, for an old track,
 confirmed via derivative.completed), so failing to download or read one is
 an anomaly, not "missing data": the whole job fails and is retried, and only
 the final attempt reports "failed". Otherwise the mixed file could silently
-lack a track the client can still see on its own. Note the inputs are no
-longer pre-checked by a transcode step, so one unreadable track does cost
-the whole room its mix.
+lack a track the client can still see on its own. Every track is tried before
+failing, and the final "failed" names all of them (unreadable_tracks), so
+orchestrator can raise an alert saying which tracks to look at.
 
-"completed" vs "partial" just mirrors orchestrator's decision: partial when it
-selected fewer tracks than the room has (some track has no playable audio).
+The only way a track is left out here is a manual retry (orchestrator's
+retry API) with skip_unreadable: then, on the last attempt only -- earlier
+attempts still fail and retry, so a short storage outage can't drop a track
+-- the readable tracks are mixed and the others reported as skipped_tracks.
+If no track is readable it still fails.
+
+"completed" vs "partial": completed when every track of the room is in the
+mix, partial otherwise -- orchestrator selected fewer tracks than the room
+has (some track has no playable audio), or tracks were skipped as above.
 """
 
 from __future__ import annotations
@@ -48,6 +55,14 @@ class NonRetriableMixError(Exception):
     """
 
 
+class UnreadableTracksError(RuntimeError):
+    """Some tracks could not be downloaded or read. Retried like any other failure."""
+
+    def __init__(self, track_ids: list[str], details: list[str]) -> None:
+        super().__init__("; ".join(details))
+        self.track_ids = track_ids
+
+
 class RoomAudioMixProcessor:
     def __init__(self, config: Config, storage: S3Storage, event_reporter: EventReporter) -> None:
         self._config = config
@@ -68,11 +83,14 @@ class RoomAudioMixProcessor:
             await self._report_failed(task)
             raise NonRetriableMixError(str(exc)) from exc
 
+        is_last_attempt = task.retry_count >= self._config.redis.max_retries
         try:
             await self._report(task, "processing")
             with tempfile.TemporaryDirectory(prefix="room-audio-mix-") as tmp:
                 tmp_dir = Path(tmp)
-                inputs = await self._download_tracks(task, tmp_dir)
+                inputs, skipped = await self._download_tracks(
+                    task, tmp_dir, allow_skip=task.skip_unreadable and is_last_attempt,
+                )
 
                 output_path = tmp_dir / "full-audio.ogg"
                 await mix_ogg_tracks(
@@ -87,39 +105,49 @@ class RoomAudioMixProcessor:
                 bucket = self._output_bucket(task)
                 filename = build_room_mix_key(task.room_id)
                 await self._upload(bucket, filename, output_path, task)
-        except Exception:
+        except Exception as exc:
             logger.exception(
                 "Room audio mix failed: room_id=%s task_id=%s attempt=%s",
                 task.room_id, task.task_id, task.retry_count + 1,
             )
-            if task.retry_count >= self._config.redis.max_retries:
-                await self._report_failed(task)
+            if is_last_attempt:
+                await self._report_failed(
+                    task, unreadable_tracks=exc.track_ids if isinstance(exc, UnreadableTracksError) else None,
+                )
             raise
 
         status: Literal["completed", "partial"] = (
-            "completed" if len(task.tracks) == task.total_tracks else "partial"
+            "completed" if len(inputs) == task.total_tracks else "partial"
         )
         logger.info(
-            "Room audio uploaded: room_id=%s status=%s mixed=%s/%s duration_sec=%.3f key=%s/%s",
-            task.room_id, status, len(task.tracks), task.total_tracks, duration_sec, bucket, filename,
+            "Room audio uploaded: room_id=%s status=%s mixed=%s/%s skipped=%s duration_sec=%.3f key=%s/%s",
+            task.room_id, status, len(inputs), task.total_tracks, skipped, duration_sec, bucket, filename,
         )
         # Outside the try above on purpose: if only this report is lost, the
         # retry redoes the mix and reports again -- it must not report
         # "failed" for a job whose file was uploaded fine.
         await self._report(
-            task, status, filename=filename, duration_sec=duration_sec,
+            task, status, filename=filename, duration_sec=duration_sec, skipped_tracks=skipped or None,
         )
 
-    async def _download_tracks(self, task: RoomAudioMixStreamTask, tmp_dir: Path) -> list[MixTrack]:
+    async def _download_tracks(
+        self, task: RoomAudioMixStreamTask, tmp_dir: Path, *, allow_skip: bool,
+    ) -> tuple[list[MixTrack], list[str]]:
         """Download every track and check it is a readable OGG/Opus file.
 
-        Any failure (missing object, network, bad file, ffprobe unavailable)
-        propagates and fails the whole job -- see the module doc for why no
-        track is ever skipped here.
+        Returns (readable inputs, skipped track ids). Every track is tried, so
+        a failure names all unreadable tracks at once (missing object, network,
+        bad file, ffprobe unavailable). Any unreadable track raises
+        UnreadableTracksError -- see the module doc -- unless allow_skip is
+        set and at least one track is readable; then the unreadable ones are
+        returned as skipped.
         """
         inputs: list[MixTrack] = []
+        unreadable: list[str] = []
+        details: list[str] = []
         for index, track in enumerate(task.tracks):
             local_path = tmp_dir / f"{index}.ogg"
+            location = f"s3://{track['bucket']}/{track['object_key']}"
             try:
                 await self._storage.download_to_file(track["bucket"], track["object_key"], local_path)
                 await probe_ogg_duration(
@@ -127,12 +155,18 @@ class RoomAudioMixProcessor:
                     timeout_seconds=self._config.transcode.ffmpeg_timeout_seconds,
                 )
             except Exception as exc:
-                raise RuntimeError(
-                    f"track {track['track_id']} (s3://{track['bucket']}/{track['object_key']}) "
-                    f"could not be downloaded/read: {exc}"
-                ) from exc
+                logger.warning(
+                    "Room %s: track %s (%s) could not be downloaded/read: %s",
+                    task.room_id, track["track_id"], location, exc,
+                )
+                unreadable.append(track["track_id"])
+                details.append(f"track {track['track_id']} ({location}) could not be downloaded/read: {exc}")
+                continue
             inputs.append(MixTrack(path=local_path, offset_ns=track["offset_ns"]))
-        return inputs
+
+        if unreadable and not (allow_skip and inputs):
+            raise UnreadableTracksError(unreadable, details)
+        return inputs, unreadable
 
     def _output_bucket(self, task: RoomAudioMixStreamTask) -> str:
         """Write the mix next to the single tracks it was made from.
@@ -170,6 +204,8 @@ class RoomAudioMixProcessor:
         *,
         filename: str | None = None,
         duration_sec: float | None = None,
+        unreadable_tracks: list[str] | None = None,
+        skipped_tracks: list[str] | None = None,
     ) -> None:
         await self._event_reporter.report_room_audio_mix_updated(
             room_id=task.room_id,
@@ -178,12 +214,16 @@ class RoomAudioMixProcessor:
             filename=filename,
             start_ns=task.start_ns or None,
             duration_sec=duration_sec,
+            unreadable_tracks=unreadable_tracks,
+            skipped_tracks=skipped_tracks,
         )
 
-    async def _report_failed(self, task: RoomAudioMixStreamTask) -> None:
+    async def _report_failed(
+        self, task: RoomAudioMixStreamTask, *, unreadable_tracks: list[str] | None = None,
+    ) -> None:
         """Best effort: never let a failed report mask the original error."""
         try:
-            await self._report(task, "failed")
+            await self._report(task, "failed", unreadable_tracks=unreadable_tracks)
         except Exception:
             logger.exception(
                 "Could not report failed room audio mix: room_id=%r task_id=%s", task.room_id, task.task_id,

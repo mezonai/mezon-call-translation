@@ -29,7 +29,15 @@ orchestrator
   had no playable audio (e.g. `recording.failed`), decided by orchestrator.
 - The worker never drops a track itself: a track it cannot download or read
   fails the whole job, which is retried up to `REDIS_MAX_RETRIES`; only the
-  last attempt reports `failed`.
+  last attempt reports `failed`, naming every unreadable track
+  (`unreadable_tracks`). Orchestrator then logs an error, which goes to the
+  notification channel.
+- Manual re-run (internal key, `Authorization: Bearer <INTERNAL_API_SECRET>`):
+  `POST /api/v2/rooms/id/{room_id}/retry-full-audio`. With
+  `?skip_unreadable=true`, tracks that still can't be read on the last
+  attempt are left out and the result is `partial` with `skipped_tracks`.
+- A track with a hole in the middle (an upload part lost) is mixed with
+  silence in the hole, so the rest of it stays at its real time.
 
 ## Requirements
 

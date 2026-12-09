@@ -29,6 +29,9 @@ class RoomAudioMixStreamTask(BaseStreamTask):
     tracks: list[dict[str, Any]] = field(default_factory=list)
     total_tracks: int = 0
     created_at: float = 0.0
+    # Set only by orchestrator's manual retry API: on the last attempt, mix
+    # the tracks that can be read and report the others as skipped_tracks.
+    skip_unreadable: bool = False
 
     @classmethod
     def from_stream_message(cls, message_id: str, data: dict[bytes, bytes]) -> "RoomAudioMixStreamTask":
@@ -44,7 +47,8 @@ class RoomAudioMixStreamTask(BaseStreamTask):
             start_ns=decoded["start_ns"],
             tracks=json.loads(decoded["tracks"]),
             total_tracks=int(decoded["total_tracks"]),
-            created_at=float(decoded["created_at"])
+            created_at=float(decoded["created_at"]),
+            skip_unreadable=decoded.get("skip_unreadable", "0") == "1",
         )
 
     def to_dict(self) -> dict[str, str]:
@@ -56,5 +60,6 @@ class RoomAudioMixStreamTask(BaseStreamTask):
             "tracks": json.dumps(self.tracks),
             "total_tracks": str(self.total_tracks),
             "created_at": str(self.created_at),
+            "skip_unreadable": "1" if self.skip_unreadable else "0",
         })
         return data

@@ -130,7 +130,7 @@ Mounted in `main.py`: legacy routes directly under `/api` and the current API un
 
 v2 route groups (`api/v2/endpoints/`):
 - **`auth_api.py`** (`/api/v2/auth`) — Mezon OAuth2 code exchange, userinfo, refresh, logout, bot login.
-- **`room_api.py`** (`/api/v2/rooms`) — list rooms, get room by id, room statistics, per-room audio info, full-room mixed audio info (`/full_audio_info/{room_id}`).
+- **`room_api.py`** (`/api/v2/rooms`) — list rooms, get room by id, room statistics, per-room audio info, full-room mixed audio info (`/full_audio_info/{room_id}`), and a manual re-run of the mix (`POST /id/{room_id}/retry-full-audio`, internal key `verify_api_key`, optional `skip_unreadable`).
 - **`room_registry_api.py`** (`/api/v2/room-registry`) — register/unregister a room, participant roster snapshot/join events, registry status/list/clear-all.
 - **`recording_events_api.py`** (`/api/v2/recordings/events`) — POST entrypoint for record-service lifecycle events and audio-processing-service's `room_audio_mix.updated`, dispatched on `event`; secured with `verify_api_key` (`INTERNAL_API_SECRET`), not user auth. Idempotent by design.
 - **`dispatch_api.py`** — authenticated create/cancel dispatch compatibility endpoints (`/api/v2/create_dispatch`, `/api/v2/cancel_dispatch`, currently returning `{"status": "ok"`) and recorded participant lookup (`/api/v2/rooms/participant/{room_id}`); actual agent process lifecycle is handled through NATS and the Go worker-manager.

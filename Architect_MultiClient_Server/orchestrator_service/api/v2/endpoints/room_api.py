@@ -9,6 +9,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from orchestrator_service.auth.authorization import AuthContext, require_any_permission
+from orchestrator_service.auth.transcript_auth import verify_api_key
 from orchestrator_service.constants.permissions import ROOMS_VIEW_ALL, ROOMS_VIEW_OWN
 from orchestrator_service.models.room_models import (
     AudioInfoResponse,
@@ -18,6 +19,10 @@ from orchestrator_service.models.room_models import (
     RoomListQuery,
     RoomListResponse,
     RoomStatisticResponse,
+)
+from orchestrator_service.services.room_audio_mix_service import (
+    MixRetryConflictError,
+    get_room_audio_mix_service,
 )
 from orchestrator_service.services.room_service import RoomService, get_room_service
 from orchestrator_service.services.transcription_service import TranscriptionService
@@ -146,6 +151,35 @@ async def get_full_audio_info(
     """
     full_audio_info = await room_service.get_full_audio_info(str(room_id), auth)
     return FullAudioInfoResponse(full_audio_info=full_audio_info)
+
+
+@router.post("/id/{room_id}/retry-full-audio", response_description="Re-run the full-room audio mix of a room")
+async def retry_full_audio_endpoint(
+    room_id: RoomIdPath,
+    skip_unreadable: Annotated[bool, Query(description="Leave out tracks that can't be read (report partial)")] = False,
+    auth: dict[str, str | bool] = Depends(verify_api_key),
+) -> dict[str, str]:
+    """
+    Re-run the full-room audio mix, e.g. after a "Room audio mix failed" alert.
+    Internal: Authorization: Bearer <INTERNAL_API_SECRET>.
+
+    - skip_unreadable=false: same job again (for a temporary storage problem).
+    - skip_unreadable=true: if tracks still can't be read on the last attempt,
+      mix the others and report "partial" with skipped_tracks.
+
+    Errors: 404 room not found; 409 recordings not all done yet, or a job is
+    still pending/processing; 422 no job could be created (status "failed").
+    The result arrives in GET /full_audio_info/{room_id} and SSE room_full_audio_done.
+    """
+    try:
+        job_id = await get_room_audio_mix_service().retry(str(room_id), skip_unreadable=skip_unreadable)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except MixRetryConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    if job_id is None:
+        raise HTTPException(status_code=422, detail="No mix job could be created for this room, see full_audio_info")
+    return {"status": "ok", "job_id": job_id}
 
 
 @router.post("/id/{room_id}/retry-transcription", response_description="Retry transcription for all tracks of a room")
