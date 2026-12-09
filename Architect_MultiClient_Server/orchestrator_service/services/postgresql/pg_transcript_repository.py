@@ -845,6 +845,8 @@ class PgTranscriptRepository:
         filename: str | None,
         start_ns: str | None,
         duration_sec: float | None,
+        unreadable_tracks: list[str] | None = None,
+        skipped_tracks: list[str] | None = None,
     ) -> bool:
         """Apply a worker-reported room_audio_mix.updated event, guarded.
 
@@ -863,10 +865,12 @@ class PgTranscriptRepository:
         (answer 200, the worker must not retry) from "could not save"
         (answer 500, the worker should retry).
         """
-        patch: dict[str, str | float | None] = {
+        patch: dict[str, str | float | list[str] | None] = {
             "status": status,
             "filename": filename,
             "duration_sec": duration_sec,
+            "unreadable_tracks": unreadable_tracks,
+            "skipped_tracks": skipped_tracks,
             "updated_at": datetime.now(UTC).isoformat(),
         }
         if start_ns is not None:

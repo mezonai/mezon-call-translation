@@ -49,11 +49,17 @@ class EventReporter:
         filename: str | None = None,
         start_ns: str | None = None,
         duration_sec: float | None = None,
+        unreadable_tracks: list[str] | None = None,
+        skipped_tracks: list[str] | None = None,
     ) -> None:
         """Report room audio mix status for one job (job_id = the task's id).
 
         Orchestrator ignores events whose job_id isn't the room's current job,
         and anything that would move a finished job backwards.
+
+        unreadable_tracks: with "failed", the tracks that could not be
+        downloaded/read. skipped_tracks: with "partial" after a manual retry
+        with skip_unreadable, the tracks left out of the mix.
         """
         await self._post({
             "event": "room_audio_mix.updated",
@@ -63,6 +69,8 @@ class EventReporter:
             "filename": filename,
             "start_ns": start_ns,
             "duration_sec": duration_sec,
+            "unreadable_tracks": unreadable_tracks,
+            "skipped_tracks": skipped_tracks,
         })
 
     async def _post(self, payload: dict) -> None:

@@ -159,6 +159,8 @@ class FullAudioInfo(BaseModel): # type: ignore[explicit-any]
     filename: str | None = None
     start_ns: str | None = None
     duration_sec: float | None = None
+    unreadable_tracks: list[str] | None = None  # "failed": tracks the worker could not download/read
+    skipped_tracks: list[str] | None = None     # "partial" after a skip_unreadable retry: tracks left out
     updated_at: datetime
 
 

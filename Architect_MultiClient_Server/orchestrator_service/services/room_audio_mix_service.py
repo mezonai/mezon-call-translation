@@ -40,6 +40,10 @@ class MixInputError(Exception):
     """The room's tracks break an invariant the mix relies on -- nothing to retry."""
 
 
+class MixRetryConflictError(Exception):
+    """A manual retry is not allowed in the room's current state."""
+
+
 @dataclass(frozen=True)
 class MixInput:
     start_ns: str
@@ -133,6 +137,34 @@ class RoomAudioMixService:
         )
         return MixInput(start_ns=str(t0), tracks=mix_tracks, total_tracks=len(tracks))
 
+    async def retry(self, room_id: str, *, skip_unreadable: bool = False) -> str | None:
+        """Manual re-run of a room's mix (internal retry API). Returns the new job_id.
+
+        Raises LookupError if the room doesn't exist, MixRetryConflictError if
+        its recordings aren't all done yet or a job is still pending/processing
+        (that job will still run -- e.g. the worker was down). Returns None when
+        no job could be created; the room's status is then "failed" (see logs).
+
+        The new job_id replaces the old one, so any late event of the previous
+        job is ignored by apply_room_audio_mix_event.
+        """
+        room = await self._pg_repo.get_room_by_id(room_id)
+        if room is None:
+            raise LookupError(f"Room {room_id} not found")
+        if room.record_notified_at is None:
+            raise MixRetryConflictError("Room recordings are not all done yet; the mix will start by itself")
+        current_status = (room.full_audio_info or {}).get("status")
+        if current_status in ("pending", "processing"):
+            raise MixRetryConflictError(f"A mix job is still {current_status} for this room")
+
+        logger.info(f"[RoomAudioMix] Manual retry for room {room_id} (skip_unreadable={skip_unreadable})")
+        try:
+            return await self._prepare_and_enqueue(room_id, skip_unreadable=skip_unreadable)
+        except Exception as e:
+            logger.error(f"[RoomAudioMix] Unexpected error retrying room {room_id}: {e}", exc_info=True)
+            await self._mark_failed(room_id, start_ns=None)
+            return None
+
     async def prepare_and_enqueue(self, room_id: str) -> bool:
         """Create the room's mix job and enqueue it. Never raises.
 
@@ -143,29 +175,31 @@ class RoomAudioMixService:
         instead of propagating.
         """
         try:
-            return await self._prepare_and_enqueue(room_id)
+            return await self._prepare_and_enqueue(room_id) is not None
         except Exception as e:
             logger.error(f"[RoomAudioMix] Unexpected error for room {room_id}: {e}", exc_info=True)
             await self._mark_failed(room_id, start_ns=None)
             return False
 
-    async def _prepare_and_enqueue(self, room_id: str) -> bool:
+    async def _prepare_and_enqueue(self, room_id: str, *, skip_unreadable: bool = False) -> str | None:
+        """Returns the queued job_id, or None (status recorded as "failed" where possible)."""
         try:
             mix_input = await self.prepare_mix_input(room_id)
         except MixInputError as e:
             logger.error(f"[RoomAudioMix] Room {room_id}: cannot build mix input: {e}")
             await self._mark_failed(room_id, start_ns=None)
-            return False
+            return None
 
         if mix_input is None:
             await self._mark_failed(room_id, start_ns=None)
-            return False
+            return None
 
         task = RoomAudioMixTask(
             room_id=room_id,
             start_ns=mix_input.start_ns,
             tracks=mix_input.tracks,
             total_tracks=mix_input.total_tracks,
+            skip_unreadable=skip_unreadable,
         )
         # Record the job (and its id) BEFORE enqueueing: once the task is on
         # the stream the worker may report back at any moment, and
@@ -175,7 +209,7 @@ class RoomAudioMixService:
             room_id, job_id=task.task_id, status="pending", start_ns=mix_input.start_ns
         ):
             logger.error(f"[RoomAudioMix] Room {room_id}: failed to record pending job {task.task_id}, not enqueueing")
-            return False
+            return None
 
         try:
             producer = await self._get_producer()
@@ -183,13 +217,13 @@ class RoomAudioMixService:
         except Exception as e:
             logger.error(f"[RoomAudioMix] Room {room_id}: {STREAM_KEY} enqueue failed: {e}")
             await self._mark_failed(room_id, start_ns=mix_input.start_ns)
-            return False
+            return None
 
         logger.info(
             f"[RoomAudioMix] Queued room {room_id}: job_id={task.task_id}, "
-            f"tracks={len(mix_input.tracks)}/{mix_input.total_tracks}"
+            f"tracks={len(mix_input.tracks)}/{mix_input.total_tracks}, skip_unreadable={skip_unreadable}"
         )
-        return True
+        return task.task_id
 
     async def _mark_failed(self, room_id: str, *, start_ns: str | None) -> None:
         if not await self._pg_repo.init_room_full_audio_info(

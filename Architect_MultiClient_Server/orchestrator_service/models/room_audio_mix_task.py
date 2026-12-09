@@ -42,6 +42,10 @@ class RoomAudioMixTask(BaseProducerTask):
     start_ns: str = ""       # room timeline origin, epoch nanoseconds
     tracks: list[RoomAudioMixTrackInput] = field(default_factory=list)
     total_tracks: int = 0    # every track of the room, mixed or not -- for completed vs partial
+    # Set only by the manual retry API (RoomAudioMixService.retry): on its last
+    # attempt the worker mixes the readable tracks and reports the rest as
+    # skipped_tracks instead of failing the whole room.
+    skip_unreadable: bool = False
 
     def to_dict(self) -> dict[str, str]:
         """Convert to dict for Redis XADD. All values are strings as required by Redis."""
@@ -51,5 +55,6 @@ class RoomAudioMixTask(BaseProducerTask):
             "start_ns": self.start_ns,
             "tracks": json.dumps(self.tracks),
             "total_tracks": str(self.total_tracks),
+            "skip_unreadable": "1" if self.skip_unreadable else "0",
         })
         return data

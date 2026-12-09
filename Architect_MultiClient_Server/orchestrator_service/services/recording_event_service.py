@@ -170,6 +170,8 @@ class RecordingEventService:
                 filename=payload.filename,
                 start_ns=payload.start_ns,
                 duration_sec=payload.duration_sec,
+                unreadable_tracks=payload.unreadable_tracks,
+                skipped_tracks=payload.skipped_tracks,
             )
         except Exception as e:
             logger.error(
@@ -185,6 +187,23 @@ class RecordingEventService:
                 f"job_id={payload.job_id} status={payload.status}"
             )
             return RecordingEventResponse(received=True, action="room_audio_mix_ignored")
+
+        if payload.status == "failed":
+            # Sent to the notification channel (every ERROR log is). The room
+            # has no full-audio file until someone re-runs the job through
+            # POST /api/v2/rooms/id/{room_id}/retry-full-audio.
+            unreadable = ", ".join(payload.unreadable_tracks or []) or "none reported"
+            logger.error(
+                f"❌ Room audio mix failed: room_id={payload.room_id}, job_id={payload.job_id}, "
+                f"unreadable_tracks={unreadable}. Re-run with POST /api/v2/rooms/id/{payload.room_id}"
+                f"/retry-full-audio (skip_unreadable=true to leave those tracks out)",
+                extra={"alert_key": f"room_audio_mix_failed:{payload.room_id}"},
+            )
+        elif payload.skipped_tracks:
+            logger.warning(
+                f"Room audio mix left out unreadable tracks: room_id={payload.room_id}, "
+                f"job_id={payload.job_id}, skipped_tracks={', '.join(payload.skipped_tracks)}"
+            )
 
         if payload.status in ("completed", "partial", "failed"):
             # The guard applies at most one terminal status per job, so this

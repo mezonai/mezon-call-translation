@@ -159,9 +159,13 @@ async def mix_ogg_tracks(
     RoomMixConfig.sample_rate); it defaults to config.sample_rate. Channels,
     bitrate and the ffmpeg path always come from config.
 
-    Each input is resampled to the output format, its timestamps are reset
-    to a plain sample count (asetpts=N/SR/TB, so the container's own start
-    time can't shift it), then delayed by its offset in whole samples.
+    Each input is resampled to the output format following its own
+    timestamps (aresample async=1:first_pts=0): the first sample lands at 0,
+    so the container's own start time can't shift it, and a hole inside the
+    file -- e.g. a multipart upload that lost a part while MinIO was full --
+    is filled with silence instead of pulling the rest of that track earlier.
+    The now gap-free stream is then renumbered by sample count
+    (asetpts=N/SR/TB) and delayed by its offset in whole samples.
 
     No -xerror here (unlike the probes): a single damaged packet inside one
     long track shouldn't fail the whole room's mix -- ffmpeg skips it.
@@ -186,7 +190,7 @@ async def mix_ogg_tracks(
         delay_samples = (track.offset_ns * rate + 500_000_000) // 1_000_000_000
         args.extend(["-i", str(track.path)])
         filters.append(
-            f"[{index}:a:0]aresample={rate},"
+            f"[{index}:a:0]aresample={rate}:async=1:first_pts=0,"
             f"aformat=sample_fmts=fltp:channel_layouts={layout},"
             f"asetpts=N/SR/TB,adelay={delay_samples}S:all=1[a{index}]"
         )

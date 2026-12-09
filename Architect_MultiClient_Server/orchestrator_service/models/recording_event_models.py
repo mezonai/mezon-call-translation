@@ -58,6 +58,8 @@ class RoomAudioMixEventRequest(BaseModel):  # type: ignore[explicit-any]
     filename: str | None = None
     start_ns: str | None = None
     duration_sec: float | None = None
+    unreadable_tracks: list[str] | None = None  # with "failed": tracks the worker could not download/read
+    skipped_tracks: list[str] | None = None     # with "partial" after a skip_unreadable retry: tracks left out
 
 
 RecordingEventPayload = Annotated[
