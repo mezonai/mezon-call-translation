@@ -14,6 +14,7 @@ Depends on:
 
 Depended on by:
 - **`audio-ingestion/record-service`** — POSTs recording lifecycle events (`recording.started`/`completed`/`failed`) to `POST /api/v2/recordings/events`. See that service's README for its side of this contract.
+- **`audio-ingestion/audio-processing-service`** — consumes the `room_audio_mix:stream` jobs this service produces and POSTs `room_audio_mix.updated` to the same `POST /api/v2/recordings/events`.
 - **A frontend/dashboard** — reads rooms/transcripts/summaries via the v2 REST API and subscribes to the remaining chat/metadata SSE endpoints.
 
 ## Architecture / data flow
@@ -35,7 +36,16 @@ record-service  ──POST /api/v2/recordings/events──▶ recording_events_a
                          check_and_notify_room_recordings_ready
                          (room finalized + every Ogg ready/failed)
                                                        ▼
+                         RoomAudioMixService.prepare_and_enqueue
+                         XADD room_audio_mix:stream ──▶ audio-processing-service
+                                                       ▼
                                           SSE room_record_done
+
+audio-processing-service ──POST room_audio_mix.updated──▶ recording_events_api.py
+                                                       ▼
+                         rooms.full_audio_info (guarded by job_id)
+                                                       ▼
+                         SSE room_full_audio_done (completed / partial / failed)
 
 stt_service ──(elsewhere: batches of transcript segments)──▶ save_transcription:stream
                                                     │
@@ -49,6 +59,8 @@ stt_service ──(elsewhere: batches of transcript segments)──▶ save_tran
 Two identifiers matter throughout this flow: `room_id` (orchestrator's own stable UUID for one call, minted at registration) and `room_name` (the reused Mezon channel name). `services/recording_event_service.py`'s `_resolve_room_ref_id` accepts either from record-service (it sends whatever the agent had), preferring a direct `room_id` lookup and only falling back to the Redis name registry (`services/room_registry.py`) if the value isn't a UUID.
 
 Recording completion and room finalization may arrive in either order. Both paths call the atomic `check_and_notify_room_recordings_ready` guard, which fires `room_record_done` once the room is finalized and every track has an original Ogg object (or failed). Transcript completion independently drives summary generation.
+
+Right before `room_record_done`, the same guard creates the room's full-room audio mix job (`services/room_audio_mix_service.py`). Which tracks go into the mix is decided by `utils/playable_audio.py`, the same rule `get_audio_info` uses, so the mixed file always contains exactly the per-participant files a client can list. The result is stored in `rooms.full_audio_info` and served by `GET /api/v2/rooms/full_audio_info/{room_id}` (also included in summary responses).
 
 A `SummaryOutboxWorker` (started in `main.py`'s lifespan) polls `OutboxTask` rows on an interval (`OUTBOX_CHECK_INTERVAL_SEC`) to retry summarization for rooms whose summary generation failed, rather than losing it silently.
 
@@ -68,7 +80,7 @@ cd Architect_MultiClient_Server/orchestrator_service
 alembic upgrade head
 ```
 
-Current migrations end at `008_remove_derivative_tracking`, which removes the obsolete `tracks.derivative_status` column while retaining `rooms.record_notified_at` as the once-only recording-ready notification guard.
+Current migrations end at `010_add_room_full_audio_info` (adds `rooms.full_audio_info`). The chain is linear: `007_add_correction_progress` → `008_summary_dm_deliveries` → `009_remove_derivative_tracking` (removes the obsolete `tracks.derivative_status` column while retaining `rooms.record_notified_at` as the once-only recording-ready notification guard) → `010_add_room_full_audio_info`.
 
 ## Configuration
 
@@ -118,9 +130,9 @@ Mounted in `main.py`: legacy routes directly under `/api` and the current API un
 
 v2 route groups (`api/v2/endpoints/`):
 - **`auth_api.py`** (`/api/v2/auth`) — Mezon OAuth2 code exchange, userinfo, refresh, logout, bot login.
-- **`room_api.py`** (`/api/v2/rooms`) — list rooms, get room by id, room statistics, per-room audio info.
+- **`room_api.py`** (`/api/v2/rooms`) — list rooms, get room by id, room statistics, per-room audio info, full-room mixed audio info (`/full_audio_info/{room_id}`).
 - **`room_registry_api.py`** (`/api/v2/room-registry`) — register/unregister a room, participant roster snapshot/join events, registry status/list/clear-all.
-- **`recording_events_api.py`** (`/api/v2/recordings/events`) — POST entrypoint for record-service lifecycle events; secured with `verify_api_key` (`INTERNAL_API_SECRET`), not user auth. Idempotent by design.
+- **`recording_events_api.py`** (`/api/v2/recordings/events`) — POST entrypoint for record-service lifecycle events and audio-processing-service's `room_audio_mix.updated`, dispatched on `event`; secured with `verify_api_key` (`INTERNAL_API_SECRET`), not user auth. Idempotent by design.
 - **`dispatch_api.py`** — authenticated create/cancel dispatch compatibility endpoints (`/api/v2/create_dispatch`, `/api/v2/cancel_dispatch`, currently returning `{"status": "ok"`) and recorded participant lookup (`/api/v2/rooms/participant/{room_id}`); actual agent process lifecycle is handled through NATS and the Go worker-manager.
 - **`queue_api.py`** (`/api/v2/queue`) — Redis Stream queue introspection: list queues, stats, pending/DLQ tasks, retry a DLQ task.
 - **`summary_api.py`** (`/api/v2/summary`) — get summary by room name or room id, permission-gated.
@@ -128,7 +140,7 @@ v2 route groups (`api/v2/endpoints/`):
 
 SSE channels (`api/sse/channels/`, delivered through `SSEManager`, `api/sse/sse_manager.py`):
 - **chat_external** — external chat bridging.
-- **metadata** (`metadata_channel.py`) — room lifecycle notices, including the `room_record_done` event described above.
+- **metadata** (`metadata_channel.py`) — room lifecycle notices, including the `room_record_done` and `room_full_audio_done` events described above.
 
 `controller/` exists as a package (`__init__.py` only, 1 line) with no implementation yet — not currently used by any route.
 
