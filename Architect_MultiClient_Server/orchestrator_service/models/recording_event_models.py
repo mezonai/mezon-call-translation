@@ -8,9 +8,9 @@ record-service's HttpEventReporter._to_payload() exactly
 """
 
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class QualityAnnotationModel(BaseModel):  # type: ignore[explicit-any]
@@ -46,6 +46,25 @@ class RecordingEventRequest(BaseModel):  # type: ignore[explicit-any]
     raw_bytes_received: int = 0
     dropped_frame_count: int = 0
     quality_annotations: list[QualityAnnotationModel] = []
+
+
+class RoomAudioMixEventRequest(BaseModel):  # type: ignore[explicit-any]
+    """Worker-reported room mix status; the repository sets updated_at."""
+
+    event: Literal["room_audio_mix.updated"]
+    room_id: str
+    job_id: str                 # RoomAudioMixTask.task_id -- events for any other job are ignored
+    status: Literal["processing", "completed", "partial", "failed"]
+    filename: str | None = None
+    start_ns: str | None = None
+    duration_sec: float | None = None
+
+
+RecordingEventPayload = Annotated[
+    RecordingEventRequest
+    | RoomAudioMixEventRequest,
+    Field(discriminator="event"),
+]
 
 
 class RecordingEventResponse(BaseModel):  # type: ignore[explicit-any]

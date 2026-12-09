@@ -1,8 +1,9 @@
 # systemd deployment (PLAN.md D14, applied to audio-processing-service in D28)
 
-> **Retired:** these instructions are retained for historical reference only.
-> The active pipeline stores Ogg directly and no longer schedules derivative
-> work, so this service must not be deployed for new environments.
+> The service now builds the full-room audio mix (`room_audio_mix:stream`).
+> Its per-track derivative consumer is legacy and stays idle: the active
+> pipeline stores Ogg directly and orchestrator no longer schedules
+> derivative work.
 
 Host-native deploy, no Docker (Docker stays local-dev/CI only, matching
 record-service's `deploy/systemd/README.md`). One template unit, one
@@ -11,8 +12,9 @@ threading inside one process.
 
 **Simpler than record-service's deploy in one way**: instances don't need
 individually-assigned ports or state directories. Every instance is just
-another consumer in the same Redis Stream consumer group
-(`audio-processing-workers` on `audio_derivative:stream`) -- Redis itself
+another consumer in the same Redis Stream consumer groups
+(`room-audio-mix-workers` on `room_audio_mix:stream`, plus the idle legacy
+`audio-processing-workers` on `audio_derivative:stream`) -- Redis itself
 distributes jobs across whichever instances are up, so there's no
 load-balancing decision to make in front of this service (unlike
 record-service's still-open "how does an agent pick which instance's gRPC
@@ -26,11 +28,12 @@ sudo useradd --system --no-create-home --shell /usr/sbin/nologin audio-processin
 sudo mkdir -p /opt/audio-processing-service /etc/audio-processing-service
 sudo chown audio-processing-service:audio-processing-service /opt/audio-processing-service
 
-# ffmpeg with libopus must be installed on the host -- this service shells
-# out to the `ffmpeg` binary (src/audio_processing_service/infra/transcoder.py),
-# it is NOT a Python dependency:
+# ffmpeg with libopus, and ffprobe, must be installed on the host -- this
+# service shells out to both binaries (src/audio_processing_service/infra/
+# transcoder.py), they are NOT Python dependencies:
 sudo apt-get install -y ffmpeg
 ffmpeg -hide_banner -encoders 2>/dev/null | grep libopus   # sanity check
+which ffprobe
 
 # Deploy the code (this repo's audio-ingestion/audio-processing-service/
 # contents) to /opt/audio-processing-service, then build the venv the unit
@@ -77,4 +80,7 @@ Any instance number works; `1`, `2`, `3`, ... is just a convention.
   `systemctl restart audio-processing-service@N` drops any in-flight
   ffmpeg job -- acceptable, since it isn't ack'd yet and Redis Streams'
   orphan-recovery (XAUTOCLAIM) will hand it to another instance (or the
-  same one after restart) within `worker_timeout_sec` (default 30s).
+  same one after restart) within `worker_timeout_sec` (default 30s). A room
+  mix job interrupted the same way is only re-claimed after
+  `ROOM_MIX_CLAIM_MIN_IDLE_TIME_MS` (default 45 min), so avoid restarting
+  while a mix is running.

@@ -1,18 +1,24 @@
 """remove obsolete derivative tracking
 
-Revision ID: 008_remove_derivative_tracking
-Revises: 007_add_correction_progress
+Revision ID: 009_remove_derivative_tracking
+Revises: 008_summary_dm_deliveries
 Create Date: 2026-11-09 00:00:00.000000
 
 Record-service now stores the original capture as client-playable Ogg/Opus,
 so tracks no longer need a separate derivative lifecycle.
+
+Renumbered from 008 when merging develop into feat/merge-audio (09/12/2026):
+develop had two migrations cut from 007 in parallel (this one and
+008_summary_dm_deliveries), so `alembic upgrade head` failed with "multiple
+heads". Revision ID renamed too: no DB had applied either 008 yet (dev was
+still at 007).
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "008_remove_derivative_tracking"
-down_revision = "007_add_correction_progress"
+revision = "009_remove_derivative_tracking"
+down_revision = "008_summary_dm_deliveries"
 branch_labels = None
 depends_on = None
 

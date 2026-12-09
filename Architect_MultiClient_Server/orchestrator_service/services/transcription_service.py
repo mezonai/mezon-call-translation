@@ -10,6 +10,7 @@ from orchestrator_service.services.redis.redis_producer_service import (
     RedisProducerService,
     create_producer_service,
 )
+from orchestrator_service.services.room_audio_mix_service import get_room_audio_mix_service
 from orchestrator_service.services.summary_service import get_summary_service
 from orchestrator_service.utils.logger import get_logger
 
@@ -127,6 +128,7 @@ class TranscriptionService:
             # Recording completion and room finalization may arrive in either
             # order; the atomic guard makes this safe to call from both paths.
             if await self.pg_repo.check_and_notify_room_recordings_ready(room_id):
+                await get_room_audio_mix_service().prepare_and_enqueue(room_id)
                 await metadata_channel.push_room_record_done(
                     room_id=str(room_id), room_name=room_name
                 )

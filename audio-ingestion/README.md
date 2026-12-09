@@ -20,9 +20,12 @@ mezon-sfu RTP/Opus
       - exposes the original key through get_audio_info
 ```
 
-There is no derivative conversion step in the active pipeline. The
-`audio-processing-service/` directory is retained only as historical code and
-is not dispatched by orchestrator.
+There is no per-track derivative conversion step in the active pipeline.
+`audio-processing-service/` is used for one job only: once a room's
+recordings are all done, orchestrator queues a full-room mix
+(`room_audio_mix:stream`) and the service mixes the tracks into
+`{room_id}/full-audio.ogg`. See
+[`audio-processing-service/README.md`](audio-processing-service/README.md).
 
 See [`record-service/README.md`](record-service/README.md) for the ingest,
 recovery, storage, and deployment contracts.

@@ -23,6 +23,7 @@ from orchestrator_service.exceptions import (
     SummaryRetryNotFoundError,
     TopicCompletionNotFoundError,
 )
+from orchestrator_service.models.room_models import FullAudioInfo
 from orchestrator_service.models.summary_models import (
     OverallContextResult,
     RetryType,
@@ -69,6 +70,13 @@ from orchestrator_service.utils.time_convert import convert_to_iso_8601
 
 logger = get_logger(__name__)
 T = TypeVar("T", bound=BaseModel)
+
+
+def _full_audio_info_of(room: Room | None) -> FullAudioInfo | None:
+    """rooms.full_audio_info as the response model, or None if no mix was ever started."""
+    if room is None or room.full_audio_info is None:
+        return None
+    return FullAudioInfo.model_validate(room.full_audio_info)
 
 
 class SummaryService:
@@ -750,6 +758,7 @@ class SummaryService:
         for summary in summaries:
             summary_dict = {c.name: getattr(summary, c.name) for c in summary.__table__.columns}
             room = room_dict.get(str(summary.room_id))
+            summary_dict["full_audio_info"] = _full_audio_info_of(room)
             summary_dict["created_at"] = room.created_at if room else None
             summary_dict["completed_at"] = room.completed_at if room else None
 
@@ -776,6 +785,7 @@ class SummaryService:
             return RoomSummaryResponse.model_construct()
 
         summary_dict = {c.name: getattr(summary, c.name) for c in summary.__table__.columns}
+        summary_dict["full_audio_info"] = _full_audio_info_of(room)
         summary_dict["created_at"] = room.created_at
         # bot/FE both read this field (confirmed in use, don't drop it --
         # RoomSummaryResponse already declares it, this ORM rewrite just

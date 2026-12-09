@@ -1,24 +1,57 @@
-# audio-processing-service (retired)
+# audio-processing-service
 
-This directory contains the former PCM-to-Ogg derivative worker. It is kept
-only as historical code and is not part of the active recording pipeline.
+Redis Stream worker that builds a room's **full-room audio file**: all
+participants' tracks mixed onto one timeline, as one Ogg/Opus file.
 
-The active flow is now:
+It does not touch per-participant tracks. Since record-service stores the
+agent's original Ogg/Opus directly, there is no per-track conversion step any
+more; the old PCM -> Ogg derivative consumer is still started but stays idle
+(orchestrator no longer publishes `audio_derivative:stream` jobs).
+
+## Flow
 
 ```text
-SFU Opus RTP
-  -> agent wraps the existing Opus packets in Ogg
-  -> record-service stores that original .ogg object in MinIO
-  -> record-service reports recording.completed
-  -> orchestrator stores the original object key in tracks.audio_info
-  -> get_audio_info returns that original key
+orchestrator (room finalized + every track's Ogg ready or failed)
+  -> RoomAudioMixService picks the playable tracks (same rule as get_audio_info)
+  -> rooms.full_audio_info = {status: "pending", job_id, start_ns}
+  -> XADD room_audio_mix:stream
+audio-processing-service (group room-audio-mix-workers)
+  -> downloads every track from MinIO, checks each with ffprobe
+  -> ffmpeg mixes them at their offsets -> {room_id}/full-audio.ogg
+  -> uploads it next to the tracks
+  -> POST room_audio_mix.updated (processing -> completed | partial | failed)
+orchestrator
+  -> saves rooms.full_audio_info, SSE room_full_audio_done
+  -> GET /api/v2/rooms/full_audio_info/{room_id}
 ```
 
-Consequently, orchestrator no longer publishes `audio_derivative:stream`
-tasks, accepts `derivative.completed`/`derivative.failed` events, or tracks a
-`derivative_status`. Starting this worker would leave it idle unless an
-external legacy producer still writes jobs to its Redis stream.
+- `completed`: every track of the room is in the mix; `partial`: some track
+  had no playable audio (e.g. `recording.failed`), decided by orchestrator.
+- The worker never drops a track itself: a track it cannot download or read
+  fails the whole job, which is retried up to `REDIS_MAX_RETRIES`; only the
+  last attempt reports `failed`.
 
-Do not deploy this service for the current recording architecture. Its source,
-tests, and systemd examples remain solely for reference while the retired
-component is being removed from repository history.
+## Requirements
+
+- Python 3.11+, `pip install .`
+- `ffmpeg` (with libopus) and `ffprobe` on the host
+- Redis, MinIO (same bucket as record-service), orchestrator's
+  `INTERNAL_API_SECRET`
+
+## Configuration
+
+See `deploy/systemd/common.env.example`. Room mix settings:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ROOM_MIX_SAMPLE_RATE` | `48000` | Output rate of the mixed file (tracks are 48kHz Opus) |
+| `ROOM_MIX_FFMPEG_TIMEOUT_SECONDS` | `1800` | Timeout of one mix (a whole room) |
+| `ROOM_MIX_CLAIM_MIN_IDLE_TIME_MS` | `2700000` | Idle time before another instance may claim a job; must exceed the longest job |
+| `FFPROBE_PATH` | `ffprobe` | ffprobe binary |
+
+`TRANSCODE_*` settings only apply to the legacy derivative consumer (channels
+and bitrate are shared with the mix).
+
+## Deployment
+
+See [`deploy/systemd/README.md`](deploy/systemd/README.md).
