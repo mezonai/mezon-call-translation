@@ -20,3 +20,4 @@ Architect_MultiClient_Server/stress_test_server/
 \tests
 !Architect_MultiClient_Server/orchestrator_service/tests/
 *benchmark/
+!audio-ingestion/audio-processing-service/tests/
