@@ -15,6 +15,7 @@ from orchestrator_service.services.postgresql.pg_transcript_repository import (
     get_pg_transcript_repository,
 )
 from orchestrator_service.utils.logger import get_logger
+from orchestrator_service.utils.participant_identity import count_participants
 from orchestrator_service.utils.playable_audio import playable_derivative
 from orchestrator_service.utils.time_convert import convert_to_iso_8601
 
@@ -60,15 +61,23 @@ class RoomService:
             total = await self.pg_transcript_repo.count_rooms_by_user(auth.user_id, status, search, from_utc, to_utc)
 
         room_ids = [room.id for room in rooms]
-        summary_by_room = await self.pg_summary_repo.get_summary_done_by_room_ids(room_ids)
+        summary_by_room = await self.pg_summary_repo.get_summary_status_and_title_by_room_ids(room_ids)
+        track_counts = await self.pg_transcript_repo.get_track_counts_by_room_ids(room_ids)
 
-        items = [
-            {
-                **self._serialize_room(room),
-                "summary_done": summary_by_room.get(room.id, False),
-            }
-            for room in rooms
-        ]
+        items = []
+        for room in rooms:
+            summary_done, title = summary_by_room.get(room.id, (False, None))
+            items.append(
+                {
+                    **self._serialize_room(room),
+                    "summary_done": summary_done,
+                    "title": title,
+                    # Counted from the participants already loaded with the room: no extra query.
+                    "participant_count": count_participants(room.participants),
+                    # None = count unavailable (query failed), not "no tracks"
+                    "track_count": None if track_counts is None else track_counts.get(room.id, 0),
+                }
+            )
         return items, total
 
     # TODO: Use `Any` type because the return value has a tuple of complex types (call _serialize_room())
@@ -110,6 +119,7 @@ class RoomService:
             "room_id": room.id,
             "room_name": room.room_name,
             "status": room.status,
+            "participant_count": count_participants(room.participants),
             "total_tracks": total_tracks,
             "completed_tracks": completed_tracks,
             "remaining_tracks": total_tracks - completed_tracks,
@@ -135,21 +145,10 @@ class RoomService:
 
         file_results: list[AudioTrackInfo] = []
         for track in tracks:
-            # "filename" here is the client-playable derivative (OGG/Opus),
-            # not the raw PCM capture (audio-ingestion PLAN.md D28) -- same
-            # field name/shape as before on purpose, so nothing downstream
-            # needs to change, it just now points at something the client
-            # can actually play instead of headerless raw PCM (D6). Skip the
-            # track entirely (rather than fall back to the raw filename) if
-            # the derivative isn't ready yet -- a raw PCM path isn't
-            # something the client can use either way, so there is nothing
-            # correct to show until it exists (D19: client polls this API
-            # again after room_record_done fires).
-            #
-            # Which tracks count as playable is decided by
-            # playable_derivative, shared with the full-room audio mix
-            # (RoomAudioMixService) -- keep it that way, so the mixed file
-            # always contains exactly the tracks listed here.
+            # Which file is playable (the original Ogg, or a legacy track's
+            # derivative) is decided by playable_derivative, shared with the
+            # full-room audio mix (RoomAudioMixService) -- keep it that way,
+            # so the mixed file always contains exactly the tracks listed here.
             playable = playable_derivative(track)
             if playable is None:
                 continue

@@ -1,13 +1,13 @@
 """Prepare a room's full-audio mix job and enqueue it on room_audio_mix:stream.
 
 Called once per room, right after check_and_notify_room_recordings_ready()
-fires (room finalized AND every track's derivative_status terminal).
+fires (room finalized AND every track has its audio metadata or has failed).
 
 Which tracks go into the mix is decided here and only here, using
 playable_derivative -- the same rule get_audio_info uses to list the
 single-participant files -- so the mixed file is always exactly the sum of
 the single files a client can see:
-  - selected = tracks with a playable derivative;
+  - selected = tracks with a playable Ogg file;
   - total    = every track of the room;
   - worker reports "completed" if selected == total, "partial" otherwise.
 The worker never drops a track on its own: anything it fails to read is an
@@ -96,14 +96,19 @@ class RoomAudioMixService:
             playable = playable_derivative(track)
             if playable is None:
                 logger.info(
-                    f"[RoomAudioMix] Room {room_id}: track {track.id} has no playable derivative "
-                    f"(derivative_status={track.derivative_status!r}), not mixed"
+                    f"[RoomAudioMix] Room {room_id}: track {track.id} has no playable audio "
+                    f"(status={track.status!r}), not mixed"
                 )
                 continue
+            if playable.bucket is None:
+                raise MixInputError(
+                    f"track {track.id} has playable audio {playable.object_key!r} but no resolvable bucket "
+                    f"(audio_info.location={(track.audio_info or {}).get('location')!r})"
+                )
             started_at_ns = _parse_started_at_ns(track)
             if started_at_ns is None:
                 raise MixInputError(
-                    f"track {track.id} has a playable derivative but no valid started_at_ns "
+                    f"track {track.id} has playable audio but no valid started_at_ns "
                     f"(audio_info.started_at_ns={(track.audio_info or {}).get('started_at_ns')!r})"
                 )
             selected.append((track, playable.bucket, playable.object_key, started_at_ns))

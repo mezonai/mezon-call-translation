@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Float, Index, Integer, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, Index, Integer, Text
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -38,6 +38,26 @@ class Base(DeclarativeBase):
 # ---------------------------------------------------------------------------
 # rooms
 # ---------------------------------------------------------------------------
+class SummaryDMDelivery(Base):
+    """Durable per-room recipient delivery history, independent of summaries."""
+
+    __tablename__ = "summary_dm_deliveries"
+
+    room_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    recipient_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    channel_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    message_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    claimed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'sent', 'failed')", name="ck_summary_dm_delivery_status"),
+    )
+
+
 class Room(Base):
     """
     Corresponds to PostgreSQL 'rooms' table.
@@ -90,10 +110,6 @@ class Track(Base):
     room_ref_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)  # UUID of rooms.id
     participant_identity: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str | None] = mapped_column(Text, nullable=True)  # STT (Whisper) pipeline state
-    # Client-playable derivative pipeline state -- independent of `status`
-    # above (audio-ingestion PLAN.md D18: STT does not wait on the
-    # derivative, they're two separate lifecycles for the same track).
-    derivative_status: Mapped[str | None] = mapped_column(Text, nullable=True)
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     # TODO: Use `Any` type because `audio_info` has JSON format and complex value type hints
@@ -107,7 +123,6 @@ class Track(Base):
         Index("ix_tracks_room_ref_id", "room_ref_id"),
         Index("ix_tracks_participant_identity", "participant_identity"),
         Index("ix_tracks_status", "status"),
-        Index("ix_tracks_derivative_status", "derivative_status"),
         Index("ix_tracks_created_at", "created_at"),
     )
 

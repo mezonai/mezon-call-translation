@@ -1,7 +1,7 @@
 [project]
 name = "audio-processing-service"
 version = "0.1.0"
-description = "Non-critical async transcode worker: raw PCM capture -> client-playable OGG/Opus derivative (see ../PLAN.md section 4)"
+description = "Async audio worker: full-room OGG/Opus mix of a room's tracks (plus the retired raw PCM -> OGG/Opus derivative step, see ../PLAN.md section 4)"
 requires-python = ">=3.11"
 dependencies = [
     "redis>=5.0",

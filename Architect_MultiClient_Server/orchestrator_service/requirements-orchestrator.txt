@@ -25,7 +25,7 @@ pymongo>=4.5.0                 # MongoDB Python driver (sync operations, kept fo
 
 # PostgreSQL (primary database)
 asyncpg>=0.29.0                # Async PostgreSQL driver
-sqlalchemy>=2.0.0              # ORM + async core (used with asyncpg)
+sqlalchemy[asyncio]>=2.0.0     # ORM + async core (used with asyncpg); [asyncio] installs greenlet
 alembic>=1.13.0                # Database migration tool
 
 # ========================================

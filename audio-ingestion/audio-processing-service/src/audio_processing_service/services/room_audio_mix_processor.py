@@ -1,14 +1,19 @@
 """Mix one room's tracks into a single file, upload it, report the result.
 
 The track list is decided by orchestrator, not here: it is exactly the set of
-tracks that have a playable derivative -- the same set clients see as
-single-participant audio (orchestrator's utils/playable_audio). This worker
-never drops a track on its own. Every track it is given was produced and
-uploaded by this same service's derivative step and confirmed via
-derivative.completed, so failing to download or read one is an anomaly, not
-"missing data": the whole job fails and is retried, and only the final
-attempt reports "failed". Otherwise the mixed file could silently lack a
-track the client can still see on its own.
+tracks that have a playable Ogg file -- the same set clients see as
+single-participant audio (orchestrator's utils/playable_audio). For a new
+track that is the agent's original Ogg/Opus recording as record-service
+stored it; for a track recorded before that change, its old derivative.
+
+This worker never drops a track on its own. Each track it is given was
+reported by record-service as recording.completed (or, for an old track,
+confirmed via derivative.completed), so failing to download or read one is
+an anomaly, not "missing data": the whole job fails and is retried, and only
+the final attempt reports "failed". Otherwise the mixed file could silently
+lack a track the client can still see on its own. Note the inputs are no
+longer pre-checked by a transcode step, so one unreadable track does cost
+the whole room its mix.
 
 "completed" vs "partial" just mirrors orchestrator's decision: partial when it
 selected fewer tracks than the room has (some track has no playable audio).
@@ -73,6 +78,7 @@ class RoomAudioMixProcessor:
                 await mix_ogg_tracks(
                     inputs, output_path, self._config.transcode,
                     timeout_seconds=self._config.room_mix.ffmpeg_timeout_seconds,
+                    sample_rate=self._config.room_mix.sample_rate,
                 )
                 duration_sec = await probe_ogg_duration(
                     output_path, ffprobe_path=self._config.transcode.ffprobe_path,
@@ -131,8 +137,8 @@ class RoomAudioMixProcessor:
     def _output_bucket(self, task: RoomAudioMixStreamTask) -> str:
         """Write the mix next to the single tracks it was made from.
 
-        All tracks of a room normally live in one bucket (record-service's,
-        which the derivative step writes back into); fall back to this
+        All tracks of a room normally live in one bucket (record-service's;
+        old derivatives were also written back into it); fall back to this
         service's own bucket only if they somehow don't.
         """
         buckets = {track["bucket"] for track in task.tracks}

@@ -123,4 +123,4 @@ if [[ "$SKIP_VENV" == false ]]; then
 fi
 
 echo "Setup complete. Start STT with:"
-echo "  cd $STT_SERVICE_DIR && ./venv/bin/python -m uvicorn stt_service.main:app --host 0.0.0.0 --port 8001"
+echo "  cd $STT_SERVICE_DIR && ./venv/bin/python -m uvicorn stt_service.main:app --host localhost --port 8000"

@@ -10,37 +10,45 @@ Keeping both on this one function is what guarantees the full-room file is
 always exactly the sum of the single files a client can list: a track is in
 the mix if and only if it is in get_audio_info.
 
-A track is playable once audio-processing-service has uploaded its derivative
-(OGG/Opus) and reported derivative.completed -- that is the only event that
-writes `derivative_object_key` into tracks.audio_info
-(pg_track_repository.update_track_derivative). audio-processing-service only
-reports it after the ffmpeg output was checked to exist and be non-empty and
-was uploaded, so the object at bucket/key is known-good at that point.
+Where the playable file is depends on when the track was recorded:
+  - since PR #316, record-service stores the capture itself as Ogg/Opus, so
+    audio_info["filename"] (with audio_info["location"] =
+    s3://{bucket}/{filename}) is already playable;
+  - before that, "filename" is a raw .pcm capture and the playable Ogg is the
+    old derivative (audio_info["derivative_object_key"], plus
+    "derivative_bucket" when it was recorded).
+Anything that does not end in ".ogg" (a legacy .pcm track whose derivative
+never finished) is not playable: neither a client nor the mix can read it.
 """
 
 from dataclasses import dataclass
 
 from orchestrator_service.services.postgresql.models import Track
-from orchestrator_service.utils.logger import get_logger
-
-logger = get_logger(__name__)
 
 _S3_SCHEME = "s3://"
+_PLAYABLE_SUFFIX = ".ogg"
 
 
 @dataclass(frozen=True)
 class PlayableAudio:
-    bucket: str
     object_key: str
+    # None only if audio_info has no usable bucket at all. get_audio_info
+    # doesn't need it; the mix treats it as a broken invariant (see
+    # RoomAudioMixService.prepare_mix_input) rather than dropping the track.
+    bucket: str | None
+
+
+def _non_empty_str(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 def _bucket_from_location(location: object) -> str | None:
     """Bucket part of `s3://{bucket}/{key}` (tracks.audio_info["location"]).
 
-    Fallback only, for tracks whose derivative.completed was handled before
-    derivative_bucket was stored: `location` is the *raw capture's* location,
-    which matches the derivative's bucket only because audio-processing-service
-    writes the derivative back into the bucket it read the raw file from.
+    For a new track this is exactly where the Ogg file lives. For a legacy
+    derivative it is the raw capture's location, which matches only because
+    audio-processing-service wrote the derivative back into the bucket it
+    read the raw file from.
     """
     if not isinstance(location, str) or not location.startswith(_S3_SCHEME):
         return None
@@ -49,30 +57,25 @@ def _bucket_from_location(location: object) -> str | None:
 
 
 def playable_derivative(track: Track) -> PlayableAudio | None:
-    """Return where the track's playable derivative lives, or None if it has none.
+    """Return where the track's playable Ogg file lives, or None if it has none.
 
-    Deliberately keyed on `derivative_object_key` alone (not on
-    derivative_status), exactly like get_audio_info always was: the key is
-    only ever written by derivative.completed and never cleared, so its
-    presence means a playable file was produced and uploaded.
+    (Name kept from the derivative era; it now covers both new and legacy
+    tracks, see the module doc.)
 
     Never falls back to orchestrator's own MINIO_BUCKET: that setting is a
     LiveKit-era value that differs from the bucket record-service and
     audio-processing-service actually use.
     """
     audio_info = track.audio_info or {}
-    object_key = audio_info.get("derivative_object_key")
-    if not isinstance(object_key, str) or not object_key:
+
+    object_key = _non_empty_str(audio_info.get("derivative_object_key"))
+    bucket = _non_empty_str(audio_info.get("derivative_bucket")) if object_key else None
+    if object_key is None:
+        object_key = _non_empty_str(audio_info.get("filename"))
+    if object_key is None or not object_key.endswith(_PLAYABLE_SUFFIX):
         return None
 
-    bucket = audio_info.get("derivative_bucket")
-    if not isinstance(bucket, str) or not bucket:
-        bucket = _bucket_from_location(audio_info.get("location"))
-    if not bucket:
-        logger.error(
-            f"Track {track.id} has derivative_object_key={object_key!r} but no resolvable bucket "
-            f"(no derivative_bucket, unparseable location) -- treating it as not playable"
-        )
-        return None
-
-    return PlayableAudio(bucket=bucket, object_key=object_key)
+    return PlayableAudio(
+        object_key=object_key,
+        bucket=bucket or _bucket_from_location(audio_info.get("location")),
+    )

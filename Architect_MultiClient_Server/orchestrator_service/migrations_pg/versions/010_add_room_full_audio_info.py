@@ -1,17 +1,19 @@
 """add room full audio
 
-Revision ID: 008_add_room_full_audio_info
-Revises: 007_add_correction_progress
+Revision ID: 010_add_room_full_audio_info
+Revises: 009_remove_derivative_tracking
 Create Date: 2026-10-16 00:00:00.000000
 
+Renumbered from 008 when merging develop (09/12/2026), to sit after
+008_summary_dm_deliveries -> 009_remove_derivative_tracking.
 """
 
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "008_add_room_full_audio_info"
-down_revision = "007_add_correction_progress"
+revision = "010_add_room_full_audio_info"
+down_revision = "009_remove_derivative_tracking"
 branch_labels = None
 depends_on = None
 

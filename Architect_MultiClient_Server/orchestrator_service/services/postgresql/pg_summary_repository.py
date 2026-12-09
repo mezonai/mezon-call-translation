@@ -58,9 +58,9 @@ class PgSummaryRepository:
             logger.error(f"Failed to update summary: {e}")
             return False
 
-    async def get_summary_done_by_room_ids(
+    async def get_summary_status_and_title_by_room_ids(
         self, room_ids: list[uuid.UUID]
-    ) -> dict[uuid.UUID, bool]:
+    ) -> dict[uuid.UUID, tuple[bool, str | None]]:
         if not room_ids:
             return {}
 
@@ -75,13 +75,16 @@ class PgSummaryRepository:
             async with session_factory() as session:
                 rows = (await session.execute(stmt)).all()
 
-            result: dict[uuid.UUID, bool] = {}
+            result: dict[uuid.UUID, tuple[bool, str | None]] = {}
             for room_id, summary_data in rows:
-                if room_id is not None:
-                    result.setdefault(room_id, bool(summary_data))
+                if room_id is None or room_id in result:
+                    continue
+
+                title = summary_data.get("title") if isinstance(summary_data, dict) else None
+                result[room_id] = (bool(summary_data), title if isinstance(title, str) and title.strip() else None)
             return result
         except Exception:
-            logger.exception("Failed to get summary status for rooms")
+            logger.exception("Failed to get summary status and title for rooms")
             return {}
 
     async def update_room_messages(self, room_id: str, messages: list[dict[str, Any]]) -> bool:  # type: ignore[explicit-any]

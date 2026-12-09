@@ -300,6 +300,22 @@ class OAuth2Config:
 
 
 @dataclass
+class SummaryDMConfig:
+    max_attempts: int = 5
+    claim_timeout_minutes: int = 10
+
+    @classmethod
+    def from_env(cls) -> "SummaryDMConfig":
+        config = cls(
+            max_attempts=int(os.getenv("SUMMARY_DM_MAX_ATTEMPTS", "5")),
+            claim_timeout_minutes=int(os.getenv("SUMMARY_DM_CLAIM_TIMEOUT_MINUTES", "10")),
+        )
+        if config.max_attempts < 1 or config.claim_timeout_minutes < 1:
+            raise ValueError("SUMMARY_DM_MAX_ATTEMPTS and SUMMARY_DM_CLAIM_TIMEOUT_MINUTES must be positive integers")
+        return config
+
+
+@dataclass
 class SummaryConfig:
     provider: str = "mezon"
     model: str = "gemini-3.8-flash-high"
@@ -483,6 +499,7 @@ class Config:
         self.notification = NotificationConfig.from_env()
         self.oauth2 = OAuth2Config.from_env()
         self.summary = SummaryConfig.from_env()
+        self.summary_dm = SummaryDMConfig.from_env()
         self.light_summary = LightSummaryConfig.from_env()
         self.transcript_correction = TranscriptCorrectionConfig.from_env()
         self.hallucination_filter = HallucinationFilterConfig.from_env()

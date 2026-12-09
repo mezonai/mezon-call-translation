@@ -21,7 +21,7 @@ class RoomAudioMixStreamTask(BaseStreamTask):
     task_id doubles as the job id reported back in every
     room_audio_mix.updated event. Each entry of `tracks` is
     {"track_id": str, "bucket": str, "object_key": str, "offset_ns": int}:
-    a playable derivative chosen by orchestrator, never skipped here.
+    a playable Ogg file chosen by orchestrator, never skipped here.
     """
 
     room_id: str = ""

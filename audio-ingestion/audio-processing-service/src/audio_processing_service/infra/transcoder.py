@@ -1,11 +1,17 @@
-"""PCM transcoding, room OGG mixing, and output inspection via subprocesses.
+"""Room OGG mixing, OGG inspection, and the legacy PCM transcode, via subprocesses.
 
-Command line recovered from the deleted agent-side encoder
-(agents/src/services/audio_recording_manager.py, see git history) -- kept
-identical on purpose so the output format matches exactly what client/bot
-already integrate against (audio-ingestion PLAN.md D20: keep the existing
-format). File-based rather than piped (see infra/storage.py's docstring for
-why): both the PCM encoder and the room mixer read and write local files.
+mix_ogg_tracks / probe_ogg_duration serve the full-room mix: its inputs are
+the agent's original Ogg/Opus recordings (since record-service stores the
+capture as Ogg directly, there is no PCM step in front of it any more).
+
+transcode_pcm_to_ogg is the retired PCM -> OGG derivative step, kept only
+while the derivative consumer still exists. Its command line was recovered
+from the deleted agent-side encoder (agents/src/services/
+audio_recording_manager.py, see git history), kept identical so the output
+matched what client/bot integrated against (audio-ingestion PLAN.md D20).
+
+File-based rather than piped (see infra/storage.py's docstring for why):
+every command here reads and writes local files.
 """
 
 from __future__ import annotations
@@ -145,8 +151,13 @@ async def mix_ogg_tracks(
     config: TranscodeConfig,
     *,
     timeout_seconds: float,
+    sample_rate: int | None = None,
 ) -> None:
     """Mix local OGG/Opus tracks at their offsets into one new OGG/Opus file.
+
+    sample_rate is the output rate (the worker passes
+    RoomMixConfig.sample_rate); it defaults to config.sample_rate. Channels,
+    bitrate and the ffmpeg path always come from config.
 
     Each input is resampled to the output format, its timestamps are reset
     to a plain sample count (asetpts=N/SR/TB, so the container's own start
@@ -159,6 +170,9 @@ async def mix_ogg_tracks(
         raise TranscodeError("Room audio mix requires at least one track")
     if config.channels not in (1, 2):
         raise TranscodeError("Room audio mix supports mono or stereo output")
+    rate = config.sample_rate if sample_rate is None else sample_rate
+    if rate <= 0:
+        raise TranscodeError(f"Invalid room audio mix sample rate: {rate}")
     if output_path.exists():
         raise TranscodeError(f"Mix output already exists: {output_path}")
 
@@ -169,10 +183,10 @@ async def mix_ogg_tracks(
         if track.offset_ns < 0:
             raise TranscodeError(f"Invalid offset_ns for track {index}: {track.offset_ns}")
         # Round once at the target sample rate, without a float timestamp.
-        delay_samples = (track.offset_ns * config.sample_rate + 500_000_000) // 1_000_000_000
+        delay_samples = (track.offset_ns * rate + 500_000_000) // 1_000_000_000
         args.extend(["-i", str(track.path)])
         filters.append(
-            f"[{index}:a:0]aresample={config.sample_rate},"
+            f"[{index}:a:0]aresample={rate},"
             f"aformat=sample_fmts=fltp:channel_layouts={layout},"
             f"asetpts=N/SR/TB,adelay={delay_samples}S:all=1[a{index}]"
         )

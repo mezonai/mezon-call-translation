@@ -1,4 +1,8 @@
-"""Derivative object key layout.
+"""Object key layout: the room mix output, and the legacy PCM derivative.
+
+build_room_mix_key: `{room_id}/full-audio.ogg`, next to the room's tracks.
+
+Legacy derivative (retired PCM -> OGG step), original notes below:
 
 audio-ingestion PLAN.md D28 point 2: reuse the same bucket record-service
 writes raw captures to, only swap the suffix -- no new bucket/prefix to

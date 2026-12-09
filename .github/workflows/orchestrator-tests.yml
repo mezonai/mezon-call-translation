@@ -1,0 +1,31 @@
+name: Orchestrator tests
+
+# Warning only: this check is not marked "required" on develop, so a failure
+# shows on the pull request but does not block the merge.
+on:
+  pull_request:
+    branches: [develop, main, "release**"]
+    paths:
+      - "Architect_MultiClient_Server/orchestrator_service/**"
+      - ".github/workflows/orchestrator-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Architect_MultiClient_Server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: Architect_MultiClient_Server/orchestrator_service/requirements-orchestrator.txt
+      - name: Install dependencies
+        run: pip install -r orchestrator_service/requirements-orchestrator.txt
+      - name: Run unit tests
+        run: python -m unittest discover -s orchestrator_service/tests -t . -v

@@ -62,7 +62,9 @@ from orchestrator_service.utils.participant_identity import (
     build_username_maps,
     format_key_discussions,
     group_next_focus_by_user,
+    is_egress_identity,
     sanitize_and_decode_list,
+    sanitize_title,
 )
 from orchestrator_service.utils.time_convert import convert_to_iso_8601
 
@@ -161,7 +163,9 @@ class SummaryService:
                 )
             raise
 
-    def merge_section_summaries(self, sections: list[RoomSectionSummary], overall_context: str) -> dict[str, Any]: # type: ignore[explicit-any]
+    def merge_section_summaries(
+        self, sections: list[RoomSectionSummary], overall_context: str, title: str | None
+    ) -> dict[str, Any]:  # type: ignore[explicit-any]
         raw_data: dict[str, Any] = {  # type: ignore[explicit-any]
             "key_discussions": [],
             "next_focus": {},
@@ -191,6 +195,7 @@ class SummaryService:
             summary_parts.append("Key Discussions\n" + "\n".join(raw_data["key_discussions"]))
 
         return {
+            "title": title,
             "summary": "\n\n".join(summary_parts) if summary_parts else "",
             "action_items": raw_data["next_focus"],
             "detail": raw_data["detail"],
@@ -218,7 +223,11 @@ class SummaryService:
             prompt = build_overall_context_prompt(section_context_str, language)
             result = await self._call_llm_with_fallback(prompt, OverallContextResult, room_id=room_id)
 
-            return self.merge_section_summaries(sections=sections, overall_context=result.context)
+            return self.merge_section_summaries(
+                sections=sections,
+                overall_context=result.context,
+                title=sanitize_title(result.title),
+            )
         except Exception as e:
             logger.error(f"Failed to generate overall summary for room_id={room_id}: {e}")
             raise ValueError(f"Failed to generate overall summary for room_id={room_id}: {e}") from e
@@ -427,6 +436,7 @@ class SummaryService:
                         room_id=room_id,
                         room_doc=room_doc,
                         full_text=full_text,
+                        id_to_username=id_to_username,
                         username_to_id=username_to_id,
                         draft_summary=draft_summary,
                         saved_id=saved_id,
@@ -494,6 +504,7 @@ class SummaryService:
                 room_id=room_id,
                 room_doc=room_doc,
                 full_text=full_text,
+                id_to_username=id_to_username,
                 username_to_id=username_to_id,
                 draft_summary=draft_summary,
                 saved_id=saved_id,
@@ -504,6 +515,7 @@ class SummaryService:
         room_id: str,
         room_doc: Room,
         full_text: str,
+        id_to_username: dict[str, str],
         username_to_id: dict[str, str],
         draft_summary: dict[str, Any],  # type: ignore[explicit-any]
         saved_id: str | None,
@@ -546,6 +558,7 @@ class SummaryService:
                 summary_data_result.detail = sanitize_and_decode_list(summary_data_result.detail, {}, require_brackets=False)
 
         summary_data = {
+            "title": sanitize_title(summary_data_result.title, id_to_username),
             "summary": "\n\n".join(summary_parts) if summary_parts else "",
             "action_items": group_next_focus_by_user(summary_data_result.next_focus) if summary_data_result else {},
             "detail": summary_data_result.detail if summary_data_result and summary_data_result.detail else []
@@ -658,7 +671,9 @@ class SummaryService:
                         f"Falling back to normal summary flow."
                     )
                     await self.pg_summary_repo.delete_section_summaries_by_room_id(room_id)
-                    return await self._retry_normal_summary(room_id, summary_doc, full_text, username_to_id)
+                    return await self._retry_normal_summary(
+                        room_id, summary_doc, full_text, id_to_username, username_to_id
+                    )
                 logger.error(f"Failed to retry light summary for room {room_id}: {e}")
                 return None
 
@@ -668,13 +683,14 @@ class SummaryService:
                 f"Retrying room ({total_duration:.1f}s) <= {self.config.threshold_min} mins. Using Normal Summary flow."
             )
             logger.info(f"Retrying LLM with type '{retry_type.value}' for room {room_id} ({len(full_text)} chars)")
-            return await self._retry_normal_summary(room_id, summary_doc, full_text, username_to_id)
+            return await self._retry_normal_summary(room_id, summary_doc, full_text, id_to_username, username_to_id)
 
     async def _retry_normal_summary(
         self,
         room_id: str,
         summary_doc: RoomSummary,
         full_text: str,
+        id_to_username: dict[str, str],
         username_to_id: dict[str, str],
     ) -> dict[str, Any] | None:  # type: ignore[explicit-any]
         try:
@@ -696,6 +712,7 @@ class SummaryService:
                 result.detail = sanitize_and_decode_list(result.detail, {}, require_brackets=False)
 
             summary_data = {
+                "title": sanitize_title(result.title, id_to_username),
                 "summary": "\n\n".join(summary_parts),
                 "action_items": group_next_focus_by_user(result.next_focus) if result else {},
                 "detail": result.detail if result and result.detail else [],
@@ -793,7 +810,7 @@ class SummaryService:
 
         for p in room_participants:
             user_id = p.get("participant_identity")
-            if user_id and not user_id.startswith("EG_"):
+            if user_id and not is_egress_identity(user_id):
                 speech_durations.append({"participant_identity": user_id, "duration": p.get("duration", 0.0)})
 
         summary_dict["speech_durations"] = speech_durations

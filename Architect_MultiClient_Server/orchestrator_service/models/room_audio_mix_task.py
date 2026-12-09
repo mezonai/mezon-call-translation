@@ -3,10 +3,10 @@ Room Audio Mix Task Model for Producer
 
 Task model for enqueueing "mix every playable track of a room into one
 full-room audio file" jobs to Redis Stream `room_audio_mix:stream`, consumed
-by audio-processing-service. Mirrors audio_derivative_task.py's shape.
+by audio-processing-service.
 
 The track list is decided entirely here, by orchestrator: it is exactly the
-set of tracks that have a playable derivative (see
+set of tracks that have a playable Ogg file (see
 utils/playable_audio.playable_derivative -- the same rule get_audio_info uses
 to list single-participant audio), so the full-room file always equals the
 sum of the single files a client can see. The worker never drops a track on
@@ -22,8 +22,8 @@ from orchestrator_service.models.stream_base import BaseProducerTask
 
 class RoomAudioMixTrackInput(TypedDict):
     track_id: str
-    bucket: str       # derivative's bucket, as reported by derivative.completed
-    object_key: str   # derivative (OGG/Opus) object key
+    bucket: str       # bucket of the track's playable Ogg file
+    object_key: str   # playable Ogg/Opus object key (see utils/playable_audio)
     offset_ns: int    # track start - room timeline origin (start_ns), >= 0
 
 
