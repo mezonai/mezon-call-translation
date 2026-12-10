@@ -146,7 +146,7 @@ SSE channels (`api/sse/channels/`, delivered through `SSEManager`, `api/sse/sse_
 
 ## Testing
 
-Unit tests live in `tests/` and use the standard library `unittest`, so they need no extra packages beyond `requirements-orchestrator.txt`, and no database or `.env` file.
+Tests live in `tests/` and use the standard library `unittest`, so they need no extra packages beyond `requirements-orchestrator.txt`, and no `.env` file.
 
 Run from `Architect_MultiClient_Server/` with the service's virtualenv activated:
 
@@ -154,13 +154,23 @@ Run from `Architect_MultiClient_Server/` with the service's virtualenv activated
 python -m unittest discover -s orchestrator_service/tests -t . -v
 ```
 
+The PostgreSQL integration tests are skipped unless `SUMMARY_DM_TEST_DATABASE_URL` is set. To run them against a throwaway database:
+
+```bash
+docker run -d --rm --name orchestrator-test-pg -e POSTGRES_PASSWORD=postgres -p 55432:5432 postgres:16
+SUMMARY_DM_TEST_DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:55432/postgres   python -m unittest discover -s orchestrator_service/tests -t . -v
+docker stop orchestrator-test-pg
+```
+
+In PowerShell, set the variable first: `$env:SUMMARY_DM_TEST_DATABASE_URL = "postgresql+asyncpg://postgres:postgres@localhost:55432/postgres"`.
+
+Never point this variable at a shared or production database.
+
 - Name new files `test_*.py`.
-- Mock the database and external services; see `tests/test_track_counts.py`.
+- Unit tests mock the database and external services; see `tests/test_track_counts.py`.
 - Dummy values for required settings are set in `tests/__init__.py`.
 
-GitHub Actions runs these tests on pull requests into `develop`, `main` và `release*` that touch this service (`.github/workflows/orchestrator-tests.yml`). A failure is shown on the pull request but does not block the merge.
-
-Coverage is currently limited to participant and track counting.
+GitHub Actions runs these tests, including the PostgreSQL ones, on pull requests into `develop`, `main` and `release*` that touch this service (`.github/workflows/orchestrator-tests.yml`). A failure is shown on the pull request but does not block the merge.
 
 ## Linting & type checking
 
