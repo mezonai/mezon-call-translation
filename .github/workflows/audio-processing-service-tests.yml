@@ -1,0 +1,35 @@
+name: Audio processing service tests
+
+# Warning only: this check is not marked "required" on develop, so a failure
+# shows on the pull request but does not block the merge.
+on:
+  pull_request:
+    branches: [develop, main, "release**"]
+    paths:
+      - "audio-ingestion/audio-processing-service/**"
+      - ".github/workflows/audio-processing-service-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: audio-ingestion/audio-processing-service
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          # Lowest version allowed by requires-python in pyproject.toml
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: audio-ingestion/audio-processing-service/pyproject.toml
+      # The mix timeline tests run real ffmpeg/ffprobe; without them they are skipped.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install the service
+        run: pip install .
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
