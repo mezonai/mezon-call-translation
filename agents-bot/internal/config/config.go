@@ -38,6 +38,17 @@ type Config struct {
 	MeetingTimezone      string
 	SummaryDMEnabled     bool
 	MezonSendRate        int // SendSystemMessage requests per second.
+
+	// Redis Stream consumer for summary DM tasks (shared Redis with orchestrator).
+	RedisHost              string
+	RedisPort              int
+	RedisPassword          string
+	RedisDB                int
+	SummaryDMStreamKey     string
+	SummaryDMConsumerGroup string
+	SummaryDMConsumerName  string
+	SummaryDMBlockTimeout  time.Duration
+	SummaryDMClaimIdle     time.Duration
 }
 
 func FromEnv() (Config, error) {
@@ -49,9 +60,14 @@ func FromEnv() (Config, error) {
 		MezonTLSInsecure:     getEnv("MEZON_TLS_INSECURE", "") == "true",
 		OrchestratorBaseURL:  getEnv("ORCHESTRATOR_BASE_URL", "http://localhost:8002"),
 		InternalAPISecret:    getEnv("INTERNAL_API_SECRET", ""),
-		MezonSystemAPIURL:    getEnv("MEZON_SYSTEM_API_URL", "http://127.0.0.1:7350"),
-		MeetingDetailBaseURL: strings.TrimSpace(getEnv("MEETING_DETAIL_BASE_URL", "")),
-		MeetingTimezone:      getEnv("MEETING_TIMEZONE", "Asia/Ho_Chi_Minh"),
+		MezonSystemAPIURL:      getEnv("MEZON_SYSTEM_API_URL", "http://127.0.0.1:7350"),
+		MeetingDetailBaseURL:   strings.TrimSpace(getEnv("MEETING_DETAIL_BASE_URL", "")),
+		MeetingTimezone:        getEnv("MEETING_TIMEZONE", "Asia/Ho_Chi_Minh"),
+		RedisHost:              getEnv("REDIS_HOST", "localhost"),
+		RedisPassword:          getEnv("REDIS_PASSWORD", ""),
+		SummaryDMStreamKey:     getEnv("SUMMARY_DM_STREAM_KEY", "summary_dm:stream"),
+		SummaryDMConsumerGroup: getEnv("SUMMARY_DM_CONSUMER_GROUP", "agents-bot-summary-dm"),
+		SummaryDMConsumerName:  getEnv("SUMMARY_DM_CONSUMER_NAME", defaultConsumerName()),
 	}
 
 	if cfg.BotID == "" {
@@ -81,6 +97,26 @@ func FromEnv() (Config, error) {
 	if _, err := time.LoadLocation(cfg.MeetingTimezone); err != nil {
 		return Config{}, fmt.Errorf("config: invalid MEETING_TIMEZONE: %w", err)
 	}
+	redisPort, err := strconv.Atoi(getEnv("REDIS_PORT", "6379"))
+	if err != nil || redisPort < 1 {
+		return Config{}, fmt.Errorf("config: invalid REDIS_PORT")
+	}
+	cfg.RedisPort = redisPort
+	redisDB, err := strconv.Atoi(getEnv("REDIS_DB", "0"))
+	if err != nil || redisDB < 0 {
+		return Config{}, fmt.Errorf("config: invalid REDIS_DB")
+	}
+	cfg.RedisDB = redisDB
+	blockTimeoutMs, err := strconv.Atoi(getEnv("SUMMARY_DM_BLOCK_TIMEOUT_MS", "5000"))
+	if err != nil || blockTimeoutMs < 100 {
+		return Config{}, fmt.Errorf("config: SUMMARY_DM_BLOCK_TIMEOUT_MS must be >= 100")
+	}
+	cfg.SummaryDMBlockTimeout = time.Duration(blockTimeoutMs) * time.Millisecond
+	claimIdleMs, err := strconv.Atoi(getEnv("SUMMARY_DM_CLAIM_IDLE_MS", "60000"))
+	if err != nil || claimIdleMs < 1000 {
+		return Config{}, fmt.Errorf("config: SUMMARY_DM_CLAIM_IDLE_MS must be >= 1000")
+	}
+	cfg.SummaryDMClaimIdle = time.Duration(claimIdleMs) * time.Millisecond
 	if cfg.SummaryDMEnabled {
 		if strings.TrimSpace(cfg.InternalAPISecret) == "" {
 			return Config{}, fmt.Errorf("config: INTERNAL_API_SECRET is required when SUMMARY_DM_ENABLED=true")
@@ -106,4 +142,12 @@ func getEnv(key, def string) string {
 
 func requireEnv(key string) string {
 	return os.Getenv(key)
+}
+
+func defaultConsumerName() string {
+	host, err := os.Hostname()
+	if err != nil || strings.TrimSpace(host) == "" {
+		host = "unknown"
+	}
+	return fmt.Sprintf("agents-bot-%s-%d", host, os.Getpid())
 }
