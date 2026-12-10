@@ -22,13 +22,14 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          # Lowest version allowed by requires-python in pyproject.toml
-          python-version: "3.11"
+          # Production builds the venv with the host's python3 (deploy/systemd/README.md);
+          # 3.12 matches Ubuntu 24.04, scripts/setup.sh and record-service's Dockerfile.
+          python-version: "3.12"
           cache: pip
           cache-dependency-path: audio-ingestion/audio-processing-service/pyproject.toml
       # The mix timeline tests run real ffmpeg/ffprobe; without them they are skipped.
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Install the service
         run: pip install .
       - name: Run unit tests

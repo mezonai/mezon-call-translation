@@ -60,6 +60,28 @@ See `deploy/systemd/common.env.example`. Room mix settings:
 `TRANSCODE_*` settings only apply to the legacy derivative consumer (channels
 and bitrate are shared with the mix).
 
+## Testing
+
+Unit tests live in `tests/` and use the standard library `unittest`; Redis,
+MinIO and orchestrator are faked, so no running services or `.env` file are
+needed.
+
+Run from this directory with the service's virtualenv activated:
+
+```bash
+pip install .
+python -m unittest discover -s tests -v
+```
+
+- The mix timeline tests run real `ffmpeg` and `ffprobe`; without them on
+  `PATH` they are skipped, not failed.
+- Name new files `test_*.py`.
+
+GitHub Actions runs these tests on pull requests into `develop`, `main` and
+`release*` that touch this service
+(`.github/workflows/audio-processing-service-tests.yml`). A failure is shown
+on the pull request but does not block the merge.
+
 ## Deployment
 
 See [`deploy/systemd/README.md`](deploy/systemd/README.md).
