@@ -27,6 +27,21 @@ class SummaryDMTaskServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["summary"], '{"room_id":"room-1"}')
         self.assertEqual(data["participants"], '[{"identity":"123","name":"Tina"}]')
 
+    async def test_enqueue_disabled_by_default_skips_db_and_redis(self) -> None:
+        pg_summary_repo = MagicMock()
+        pg_summary_repo.get_summary_by_room_id = AsyncMock()
+
+        with patch.dict("os.environ", {}, clear=False), patch(
+            "orchestrator_service.services.summary_dm_task_service.create_producer_service"
+        ) as create_producer:
+            service = SummaryDMTaskService(pg_summary_repo=pg_summary_repo, stream_key="summary_dm:stream")
+            self.assertFalse(service.enabled)
+            ok = await service.enqueue_room_summary_dm(str(uuid.uuid4()))
+
+        self.assertFalse(ok)
+        pg_summary_repo.get_summary_by_room_id.assert_not_awaited()
+        create_producer.assert_not_called()
+
     async def test_enqueue_room_summary_dm_success(self) -> None:
         room_id = uuid.uuid4()
         summary = SimpleNamespace(
@@ -59,7 +74,7 @@ class SummaryDMTaskServiceTest(unittest.IsolatedAsyncioTestCase):
         producer = MagicMock()
         producer.enqueue = AsyncMock(return_value="task_abc")
 
-        service = SummaryDMTaskService(pg_summary_repo=pg_summary_repo, stream_key="summary_dm:stream")
+        service = SummaryDMTaskService(pg_summary_repo=pg_summary_repo, stream_key="summary_dm:stream", enabled=True)
         with patch(
             "orchestrator_service.services.summary_dm_task_service.create_producer_service",
             return_value=producer,
@@ -94,7 +109,7 @@ class SummaryDMTaskServiceTest(unittest.IsolatedAsyncioTestCase):
         producer = MagicMock()
         producer.enqueue = AsyncMock(side_effect=ConnectionError("Redis connection refused"))
 
-        service = SummaryDMTaskService(pg_summary_repo=pg_summary_repo, stream_key="summary_dm:stream")
+        service = SummaryDMTaskService(pg_summary_repo=pg_summary_repo, stream_key="summary_dm:stream", enabled=True)
         with patch(
             "orchestrator_service.services.summary_dm_task_service.create_producer_service",
             return_value=producer,
@@ -107,6 +122,6 @@ class SummaryDMTaskServiceTest(unittest.IsolatedAsyncioTestCase):
         pg_summary_repo = MagicMock()
         pg_summary_repo.get_summary_by_room_id = AsyncMock(return_value=(None, None))
 
-        service = SummaryDMTaskService(pg_summary_repo=pg_summary_repo, stream_key="summary_dm:stream")
+        service = SummaryDMTaskService(pg_summary_repo=pg_summary_repo, stream_key="summary_dm:stream", enabled=True)
         ok = await service.enqueue_room_summary_dm(str(uuid.uuid4()))
         self.assertFalse(ok)

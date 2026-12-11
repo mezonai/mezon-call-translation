@@ -35,9 +35,15 @@ class SummaryDMTaskService:
         self,
         pg_summary_repo: PgSummaryRepository | None = None,
         stream_key: str | None = None,
+        enabled: bool | None = None,
     ) -> None:
         self.pg_summary_repo = pg_summary_repo or get_pg_summary_repository()
         self.stream_key: str = stream_key or os.getenv("SUMMARY_DM_STREAM_KEY") or DEFAULT_SUMMARY_DM_STREAM_KEY
+        self.enabled: bool = (
+            enabled
+            if enabled is not None
+            else os.getenv("SUMMARY_DM_ENQUEUE_ENABLED", "false") == "true"
+        )
         self._redis_producer: RedisProducerService[DMSummaryTask] | None = None
 
     async def _get_producer(self) -> RedisProducerService[DMSummaryTask]:
@@ -57,6 +63,8 @@ class SummaryDMTaskService:
         If Redis is unavailable, log the error and return False (same pattern
         as TranscriptionService.handle_recording_completed).
         """
+        if not self.enabled:
+            return False
         try:
             summary, room = await self.pg_summary_repo.get_summary_by_room_id(room_id)
             if not summary or not room:

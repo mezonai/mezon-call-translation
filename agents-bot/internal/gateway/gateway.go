@@ -111,7 +111,7 @@ func (g *Gateway) Run(ctx context.Context) error {
 				_ = g.summaryStream.Close()
 			}
 		}()
-		go g.runSummaryNotifier(ctx)
+		go g.runSummaryStreamConsumer(ctx)
 	} else {
 		logging.L.Info("agents-bot: summary DMs disabled")
 	}

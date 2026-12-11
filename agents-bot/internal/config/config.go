@@ -49,6 +49,7 @@ type Config struct {
 	SummaryDMConsumerName  string
 	SummaryDMBlockTimeout  time.Duration
 	SummaryDMClaimIdle     time.Duration
+	SummaryDMMaxDeliveries int
 }
 
 func FromEnv() (Config, error) {
@@ -117,6 +118,11 @@ func FromEnv() (Config, error) {
 		return Config{}, fmt.Errorf("config: SUMMARY_DM_CLAIM_IDLE_MS must be >= 1000")
 	}
 	cfg.SummaryDMClaimIdle = time.Duration(claimIdleMs) * time.Millisecond
+	maxDeliveries, err := strconv.Atoi(getEnv("SUMMARY_DM_MAX_DELIVERIES", "5"))
+	if err != nil || maxDeliveries < 1 {
+		return Config{}, fmt.Errorf("config: SUMMARY_DM_MAX_DELIVERIES must be a positive integer")
+	}
+	cfg.SummaryDMMaxDeliveries = maxDeliveries
 	if cfg.SummaryDMEnabled {
 		if strings.TrimSpace(cfg.InternalAPISecret) == "" {
 			return Config{}, fmt.Errorf("config: INTERNAL_API_SECRET is required when SUMMARY_DM_ENABLED=true")
