@@ -1,6 +1,6 @@
 # orchestrator_service
 
-FastAPI service that is the central coordination layer of `mezon-call-translation`. It does not touch media itself — it registers rooms/calls, receives lifecycle events from the recording/transcode pipeline, dispatches STT and transcode work over Redis Streams, persists transcripts/tracks/summaries to Postgres, pushes live updates to clients over Server-Sent Events (SSE), and generates end-of-call meeting summaries via an LLM.
+FastAPI service that is the central coordination layer of `mezon-call-translation`. It does not touch media itself — it registers rooms/calls, receives recording lifecycle events, dispatches STT work over Redis Streams, persists transcripts/tracks/summaries to Postgres, pushes live updates over SSE, and generates end-of-call summaries.
 
 ## Role in the system
 
@@ -14,32 +14,38 @@ Depends on:
 
 Depended on by:
 - **`audio-ingestion/record-service`** — POSTs recording lifecycle events (`recording.started`/`completed`/`failed`) to `POST /api/v2/recordings/events`. See that service's README for its side of this contract.
-- **`audio-ingestion/audio-processing-service`** (planned, Phase 5 per `audio-ingestion/PLAN.md`) — will POST `derivative.completed`/`derivative.failed` to the same endpoint once built; the request/response models (`models/recording_event_models.py`) and dispatch logic already exist and are exercised by that same endpoint today.
+- **`audio-ingestion/audio-processing-service`** — consumes the `room_audio_mix:stream` jobs this service produces and POSTs `room_audio_mix.updated` to the same `POST /api/v2/recordings/events`.
 - **A frontend/dashboard** — reads rooms/transcripts/summaries via the v2 REST API and subscribes to the remaining chat/metadata SSE endpoints.
 
 ## Architecture / data flow
 
 ```
-record-service  ──POST /api/v2/recordings/events──▶  recording_events_api.py
-audio-processing-service (planned)                    │
-                                                        ▼
-                                          services/recording_event_service.py
-                                            │                         │
-                              recording.completed          recording.failed /
-                                    │                       derivative.completed/.failed
-                                    ▼                                 │
-                    TranscriptionService.handle_recording_completed   │
-                      - upsert Track (status=wait_process)            │
-                      - XADD transcription:stream  ───▶ stt_service   │
-                    AudioDerivativeService.enqueue                    │
-                      - XADD audio_derivative:stream (Phase 5 consumer)
-                                    │                                 │
-                                    └──────────────┬──────────────────┘
-                                                    ▼
-                              PgTranscriptRepository.check_and_notify_room_recordings_ready
-                                        (fires once per room)
-                                                    ▼
-                                SSE metadata channel: room_record_done
+record-service  ──POST /api/v2/recordings/events──▶ recording_events_api.py
+                                                       │
+                                                       ▼
+                                           recording_event_service.py
+                                              │                  │
+                                    recording.completed    recording.failed
+                                              │                  │
+                                              ▼                  │
+                              save original Ogg key in Track      │
+                              XADD transcription:stream ──▶ stt_service
+                                              │                  │
+                                              └────────┬─────────┘
+                                                       ▼
+                         check_and_notify_room_recordings_ready
+                         (room finalized + every Ogg ready/failed)
+                                                       ▼
+                         RoomAudioMixService.prepare_and_enqueue
+                         XADD room_audio_mix:stream ──▶ audio-processing-service
+                                                       ▼
+                                          SSE room_record_done
+
+audio-processing-service ──POST room_audio_mix.updated──▶ recording_events_api.py
+                                                       ▼
+                         rooms.full_audio_info (guarded by job_id)
+                                                       ▼
+                         SSE room_full_audio_done (completed / partial / failed)
 
 stt_service ──(elsewhere: batches of transcript segments)──▶ save_transcription:stream
                                                     │
@@ -52,7 +58,9 @@ stt_service ──(elsewhere: batches of transcript segments)──▶ save_tran
 
 Two identifiers matter throughout this flow: `room_id` (orchestrator's own stable UUID for one call, minted at registration) and `room_name` (the reused Mezon channel name). `services/recording_event_service.py`'s `_resolve_room_ref_id` accepts either from record-service (it sends whatever the agent had), preferring a direct `room_id` lookup and only falling back to the Redis name registry (`services/room_registry.py`) if the value isn't a UUID.
 
-Track completion for a room is a race between two independent paths that can each finish last — the derivative pipeline (`handle_derivative_event`) and the transcript-save pipeline (`RedisSaveTranscriptionService`/ `TranscriptionService.final_room`) — both call the same atomic `check_and_notify_room_recordings_ready` / `check_and_complete_room` guards in `pg_transcript_repository.py`, so the SSE `room_record_done` notice and `SummaryService.generate_summary` each fire exactly once regardless of which path gets there last.
+Recording completion and room finalization may arrive in either order. Both paths call the atomic `check_and_notify_room_recordings_ready` guard, which fires `room_record_done` once the room is finalized and every track has an original Ogg object (or failed). Transcript completion independently drives summary generation.
+
+Right before `room_record_done`, the same guard creates the room's full-room audio mix job (`services/room_audio_mix_service.py`). Which tracks go into the mix is decided by `utils/playable_audio.py`, the same rule `get_audio_info` uses, so the mixed file always contains exactly the per-participant files a client can list. The result is stored in `rooms.full_audio_info` and served by `GET /api/v2/rooms/full_audio_info/{room_id}` (also included in summary responses).
 
 A `SummaryOutboxWorker` (started in `main.py`'s lifespan) polls `OutboxTask` rows on an interval (`OUTBOX_CHECK_INTERVAL_SEC`) to retry summarization for rooms whose summary generation failed, rather than losing it silently.
 
@@ -72,7 +80,7 @@ cd Architect_MultiClient_Server/orchestrator_service
 alembic upgrade head
 ```
 
-Current migrations (`migrations_pg/versions/`): `001_initial_schema` → `002_calculate_participant_durations` → `003_drop_full_text_column` → `004_add_outbox_tasks_with_enums` → `005_add_derivative_tracking` (adds `tracks.derivative_status` / `rooms.record_notified_at`, the columns the recording-event flow above depends on) → `006_add_rooms_section_summary` (per-section summary table used by `light_summary_service.py`).
+Current migrations end at `010_add_room_full_audio_info` (adds `rooms.full_audio_info`). The chain is linear: `007_add_correction_progress` → `008_summary_dm_deliveries` → `009_remove_derivative_tracking` (removes the obsolete `tracks.derivative_status` column while retaining `rooms.record_notified_at` as the once-only recording-ready notification guard) → `010_add_room_full_audio_info`.
 
 ## Configuration
 
@@ -122,9 +130,9 @@ Mounted in `main.py`: legacy routes directly under `/api` and the current API un
 
 v2 route groups (`api/v2/endpoints/`):
 - **`auth_api.py`** (`/api/v2/auth`) — Mezon OAuth2 code exchange, userinfo, refresh, logout, bot login.
-- **`room_api.py`** (`/api/v2/rooms`) — list rooms, get room by id, room statistics, per-room audio info.
+- **`room_api.py`** (`/api/v2/rooms`) — list rooms, get room by id, room statistics, per-room audio info, full-room mixed audio info (`/full_audio_info/{room_id}`), and a manual re-run of the mix (`POST /id/{room_id}/retry-full-audio`, internal key `verify_api_key`, optional `skip_unreadable`).
 - **`room_registry_api.py`** (`/api/v2/room-registry`) — register/unregister a room, participant roster snapshot/join events, registry status/list/clear-all.
-- **`recording_events_api.py`** (`/api/v2/recordings/events`) — single POST entrypoint for record-service and audio-processing-service lifecycle events; secured with `verify_api_key` (`INTERNAL_API_SECRET`), not user auth. Dispatches on payload shape to `RecordingEventService.handle_recording_event` or `handle_derivative_event`. Idempotent by design.
+- **`recording_events_api.py`** (`/api/v2/recordings/events`) — POST entrypoint for record-service lifecycle events and audio-processing-service's `room_audio_mix.updated`, dispatched on `event`; secured with `verify_api_key` (`INTERNAL_API_SECRET`), not user auth. Idempotent by design.
 - **`dispatch_api.py`** — authenticated create/cancel dispatch compatibility endpoints (`/api/v2/create_dispatch`, `/api/v2/cancel_dispatch`, currently returning `{"status": "ok"`) and recorded participant lookup (`/api/v2/rooms/participant/{room_id}`); actual agent process lifecycle is handled through NATS and the Go worker-manager.
 - **`queue_api.py`** (`/api/v2/queue`) — Redis Stream queue introspection: list queues, stats, pending/DLQ tasks, retry a DLQ task.
 - **`summary_api.py`** (`/api/v2/summary`) — get summary by room name or room id, permission-gated.
@@ -132,13 +140,13 @@ v2 route groups (`api/v2/endpoints/`):
 
 SSE channels (`api/sse/channels/`, delivered through `SSEManager`, `api/sse/sse_manager.py`):
 - **chat_external** — external chat bridging.
-- **metadata** (`metadata_channel.py`) — room lifecycle notices, including the `room_record_done` event described above.
+- **metadata** (`metadata_channel.py`) — room lifecycle notices, including the `room_record_done` and `room_full_audio_done` events described above.
 
 `controller/` exists as a package (`__init__.py` only, 1 line) with no implementation yet — not currently used by any route.
 
 ## Testing
 
-Unit tests live in `tests/` and use the standard library `unittest`, so they need no extra packages beyond `requirements-orchestrator.txt`, and no database or `.env` file.
+Tests live in `tests/` and use the standard library `unittest`, so they need no extra packages beyond `requirements-orchestrator.txt`, and no `.env` file.
 
 Run from `Architect_MultiClient_Server/` with the service's virtualenv activated:
 
@@ -146,13 +154,23 @@ Run from `Architect_MultiClient_Server/` with the service's virtualenv activated
 python -m unittest discover -s orchestrator_service/tests -t . -v
 ```
 
+The PostgreSQL integration tests are skipped unless `SUMMARY_DM_TEST_DATABASE_URL` is set. To run them against a throwaway database:
+
+```bash
+docker run -d --rm --name orchestrator-test-pg -e POSTGRES_PASSWORD=postgres -p 55432:5432 postgres:16
+SUMMARY_DM_TEST_DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:55432/postgres   python -m unittest discover -s orchestrator_service/tests -t . -v
+docker stop orchestrator-test-pg
+```
+
+In PowerShell, set the variable first: `$env:SUMMARY_DM_TEST_DATABASE_URL = "postgresql+asyncpg://postgres:postgres@localhost:55432/postgres"`.
+
+Never point this variable at a shared or production database.
+
 - Name new files `test_*.py`.
-- Mock the database and external services; see `tests/test_track_counts.py`.
+- Unit tests mock the database and external services; see `tests/test_track_counts.py`.
 - Dummy values for required settings are set in `tests/__init__.py`.
 
-GitHub Actions runs these tests on pull requests into `develop`, `main` và `release*` that touch this service (`.github/workflows/orchestrator-tests.yml`). A failure is shown on the pull request but does not block the merge.
-
-Coverage is currently limited to participant and track counting.
+GitHub Actions runs these tests, including the PostgreSQL ones, on pull requests into `develop`, `main` and `release*` that touch this service (`.github/workflows/orchestrator-tests.yml`). A failure is shown on the pull request but does not block the merge.
 
 ## Linting & type checking
 

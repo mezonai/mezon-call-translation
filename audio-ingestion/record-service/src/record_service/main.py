@@ -12,6 +12,7 @@ import grpc
 
 from record_service.bootstrap import Application, build_application
 from record_service.infra.grpc import recording_pb2_grpc
+from record_service.infra.notification.log_handler import install_notification_handler
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,12 @@ async def serve() -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    asyncio.run(serve())
+    install_notification_handler()
+    try:
+        asyncio.run(serve())
+    except Exception:
+        logger.exception("record-service crashed")
+        raise
 
 
 if __name__ == "__main__":

@@ -82,6 +82,7 @@ class Room(Base):
     # Idempotency guard for room_record_done (audio-ingestion PLAN.md D19) --
     # set exactly once, atomically, by check_and_notify_room_recordings_ready().
     record_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    full_audio_info: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)  # type: ignore[explicit-any]
 
     __table_args__ = (
         Index("ix_rooms_room_name", "room_name"),
@@ -109,10 +110,6 @@ class Track(Base):
     room_ref_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)  # UUID of rooms.id
     participant_identity: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str | None] = mapped_column(Text, nullable=True)  # STT (Whisper) pipeline state
-    # Client-playable derivative pipeline state -- independent of `status`
-    # above (audio-ingestion PLAN.md D18: STT does not wait on the
-    # derivative, they're two separate lifecycles for the same track).
-    derivative_status: Mapped[str | None] = mapped_column(Text, nullable=True)
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     # TODO: Use `Any` type because `audio_info` has JSON format and complex value type hints
@@ -126,7 +123,6 @@ class Track(Base):
         Index("ix_tracks_room_ref_id", "room_ref_id"),
         Index("ix_tracks_participant_identity", "participant_identity"),
         Index("ix_tracks_status", "status"),
-        Index("ix_tracks_derivative_status", "derivative_status"),
         Index("ix_tracks_created_at", "created_at"),
     )
 

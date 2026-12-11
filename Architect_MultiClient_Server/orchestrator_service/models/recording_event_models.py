@@ -1,9 +1,8 @@
 """
 Request models for POST /api/v2/recordings/events.
 
-Deliberately NOT shaped like a LiveKit egress webhook (audio-ingestion
-PLAN.md D2) -- this is the clean, self-describing contract record-service
-and (later, Phase 5) audio-processing-service post to. Field names match
+Deliberately NOT shaped like a LiveKit egress webhook -- this is the clean,
+self-describing contract record-service posts. Field names match
 record-service's HttpEventReporter._to_payload() exactly
 (record-service/src/record_service/infra/reporting/http_event_reporter.py).
 """
@@ -49,24 +48,26 @@ class RecordingEventRequest(BaseModel):  # type: ignore[explicit-any]
     quality_annotations: list[QualityAnnotationModel] = []
 
 
-class DerivativeEventRequest(BaseModel):  # type: ignore[explicit-any]
-    """Posted by audio-processing-service (Phase 5). event: "derivative.completed" | "derivative.failed"."""
+class RoomAudioMixEventRequest(BaseModel):  # type: ignore[explicit-any]
+    """Worker-reported room mix status; the repository sets updated_at."""
 
-    event: Literal[
-        "derivative.completed",
-        "derivative.failed"
-    ]
-    recording_id: str          # matches tracks.id from the originating RecordingEventRequest
-    bucket: str | None = None
-    object_key: str | None = None
-    error: str | None = None
+    event: Literal["room_audio_mix.updated"]
+    room_id: str
+    job_id: str                 # RoomAudioMixTask.task_id -- events for any other job are ignored
+    status: Literal["processing", "completed", "partial", "failed"]
+    filename: str | None = None
+    start_ns: str | None = None
+    duration_sec: float | None = None
+    unreadable_tracks: list[str] | None = None  # with "failed": tracks the worker could not download/read
+    skipped_tracks: list[str] | None = None     # with "partial" after a skip_unreadable retry: tracks left out
 
 
 RecordingEventPayload = Annotated[
     RecordingEventRequest
-    | DerivativeEventRequest,
+    | RoomAudioMixEventRequest,
     Field(discriminator="event"),
 ]
+
 
 class RecordingEventResponse(BaseModel):  # type: ignore[explicit-any]
     received: bool

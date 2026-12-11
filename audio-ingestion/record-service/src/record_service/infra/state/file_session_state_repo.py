@@ -86,7 +86,12 @@ class FileSessionStateRepository(SessionStateRepository):
             payload = json.dumps(_to_dict(session))
             await asyncio.to_thread(self._write_atomic, path, payload)
         except Exception as exc:  # noqa: BLE001 - best-effort persistence boundary
-            logger.error("Failed to save session state for %s: %s", session.session_id, exc)
+            logger.error(
+                "Failed to save session state for %s: %s",
+                session.session_id,
+                exc,
+                extra={"alert_key": f"state_save_failed:{type(exc).__name__}"},
+            )
 
     @staticmethod
     def _write_atomic(path: Path, payload: str) -> None:

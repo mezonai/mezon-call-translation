@@ -132,7 +132,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return True
         except Exception as e:
-            logger.error(f"Failed to create room: {e}")
+            logger.error(f"Failed to create room {room_id}: {e}")
             return False
 
     async def final_room_status(self, room_name: str, room_id: str) -> bool:
@@ -150,7 +150,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return result.scalar_one_or_none() is not None
         except Exception as e:
-            logger.error(f"Failed to finalize room: {e}")
+            logger.error(f"Failed to finalize room {room_id}: {e}")
             return False
 
 
@@ -176,9 +176,9 @@ class PgTranscriptRepository:
                 await session.commit()
                 return True
         except Exception as e:
-            logger.error(f"Failed to save participant: {e}")
+            logger.error(f"Failed to save participant for room {room_id}: {e}")
             return False
-    
+
 
     # TODO: Use `Any` type because `room_participants` input field from generate_summary() in SummaryService
     # has list[dict[str, Any]] type
@@ -193,7 +193,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return True
         except Exception as e:
-            logger.error(f"Failed to update room participants: {e}")
+            logger.error(f"Failed to update participants for room {room_id}: {e}")
             return False
 
     # ------------------------------------------------------------------
@@ -269,7 +269,7 @@ class PgTranscriptRepository:
                     return {"success": True, "track": updated_track}
                 return {"success": False, "error": "Not found"}
         except Exception as e:
-            logger.error(f"Failed to update track status: {e}")
+            logger.error(f"Failed to update status of track {track_ref_id}: {e}")
             return {"success": False, "error": str(e)}
 
     async def check_and_complete_room(self, room_ref_id: str) -> bool:
@@ -296,7 +296,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return result.scalar_one_or_none() is not None
         except Exception as e:
-            logger.error(f"Failed check and complete room: {e}")
+            logger.error(f"Failed check and complete room {room_ref_id}: {e}")
             return False
 
     async def user_has_room_access(self, room_id: str, user_id: str) -> bool:
@@ -461,7 +461,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return True
         except Exception as e:
-            logger.error(f"Failed to append chunks: {e}")
+            logger.error(f"Failed to append chunks for track {track_ref_id}: {e}")
             return False
 
     def _build_metadata_events_condition_query(
@@ -577,7 +577,7 @@ class PgTranscriptRepository:
     # ------------------------------------------------------------------
     # Kept here deliberately (not moved to pg_track_repository.py):
     # mixes room state (rooms.record_notified_at/status) and track state
-    # (tracks.derivative_status) in one atomic statement, so it doesn't
+    # (tracks.audio_info/status) in one atomic statement, so it doesn't
     # belong in a track-only repository. Placed at the very end of the
     # class instead of alongside the other room-completion checks above --
     # this file predates `develop`'s in-progress ORM migration for this
@@ -588,10 +588,10 @@ class PgTranscriptRepository:
     async def check_and_notify_room_recordings_ready(self, room_ref_id: str) -> bool:
         """Room-level, fire-once gate for room_record_done (audio-ingestion PLAN.md D19).
 
-        True only when this call is the one that flips record_notified_at from
-        NULL -- i.e. the room is finalized AND every track in it has reached a
-        terminal derivative_status. Must be called from both places order can
-        arrive in (a track's derivative finishing, and room finalization)
+        True only when this call flips record_notified_at from NULL: the room
+        is finalized and every track either has its original Ogg metadata or
+        has terminally failed. Must be called from both event orders
+        (a recording finishing, and room finalization)
         since either can happen first; the atomic UPDATE...WHERE guard (same
         technique as final_room_status()) ensures exactly one caller ever
         sees True for a given room, regardless of which order or how many
@@ -611,11 +611,11 @@ class PgTranscriptRepository:
         local durable state before it can ever deliver `recording.completed`/
         `.failed` for it (state_repo is local disk, PLAN.md D5 tier 3 -- an
         already-called-out loss scenario), that track's row sits at
-        derivative_status='pending' forever and this NOT EXISTS never clears
+        no audio_info forever and this NOT EXISTS never clears
         for its room. There is no timeout/reconciliation on the orchestrator
         side that force-terminates an abandoned track today -- would need
         something like "track pending longer than N minutes with no live
-        record-service session -> mark derivative_status='failed'" before
+        record-service session -> mark status='failed'" before
         this can be called fully closed.
         """
         uid = room_ref_id
@@ -628,7 +628,8 @@ class PgTranscriptRepository:
                         WHERE id = :id AND record_notified_at IS NULL AND status = 'final_room'
                           AND NOT EXISTS (
                             SELECT 1 FROM tracks WHERE room_ref_id = :id
-                            AND derivative_status NOT IN ('completed', 'failed')
+                            AND audio_info IS NULL
+                            AND status IS DISTINCT FROM 'failed'
                           )
                         RETURNING id
                     """),
@@ -637,7 +638,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return result.fetchone() is not None
         except Exception as e:
-            logger.error(f"Failed check_and_notify_room_recordings_ready: {e}")
+            logger.error(f"Failed check_and_notify_room_recordings_ready for room {room_ref_id}: {e}")
             return False
 
     # ------------------------------------------------------------------
@@ -712,7 +713,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return result.scalar_one_or_none() is not None
         except Exception as e:
-            logger.error(f"Failed to save participants batch (atomic): {e}")
+            logger.error(f"Failed to save participants batch (atomic) for room {room_id}: {e}")
             return False
 
     async def reset_room_transcription(self, room_id: str) -> dict[str, Any]:
@@ -794,6 +795,102 @@ class PgTranscriptRepository:
             logger.error(f"Failed to reset room transcription for room {room_id}: {e}", exc_info=True)
             raise
 
+
+    async def init_room_full_audio_info(
+        self,
+        room_id: str,
+        *,
+        job_id: str | None,
+        status: str,
+        start_ns: str | None,
+    ) -> bool:
+        """Start (or restart) a room's full-audio state, unconditionally.
+
+        Only called by RoomAudioMixService when it creates a mix job (status
+        "pending", job_id = the new task's id) or decides there is nothing to
+        mix ("failed", job_id None). Overwrites whatever was there before --
+        a new job_id is exactly what makes any late event of an older job
+        stop matching in apply_room_audio_mix_event below.
+        """
+        audio_info = {
+            "job_id": job_id,
+            "status": status,
+            "filename": None,
+            "start_ns": start_ns,
+            "duration_sec": None,
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        session_factory = get_session_factory()
+        try:
+            async with session_factory() as session:
+                stmt = (
+                    update(Room)
+                    .where(Room.id == room_id)
+                    .values(full_audio_info=audio_info)
+                    .returning(Room.id)
+                )
+                result = await session.execute(stmt)
+                await session.commit()
+                return result.scalar_one_or_none() is not None
+        except Exception as e:
+            logger.error(f"Failed to init full audio info for room {room_id}: {e}", exc_info=True)
+            return False
+
+    async def apply_room_audio_mix_event(
+        self,
+        room_id: str,
+        *,
+        job_id: str,
+        status: str,
+        filename: str | None,
+        start_ns: str | None,
+        duration_sec: float | None,
+        unreadable_tracks: list[str] | None = None,
+        skipped_tracks: list[str] | None = None,
+    ) -> bool:
+        """Apply a worker-reported room_audio_mix.updated event, guarded.
+
+        Single atomic UPDATE, applied only if:
+          - the event belongs to the job currently on record (job_id match),
+            so a late event of an older job can never overwrite a newer one;
+          - the stored status is not terminal yet (completed/partial/failed),
+            so nothing -- e.g. a retried attempt re-reporting "processing" --
+            can move a finished job backwards.
+        pending -> processing -> processing (each retry re-reports it) ->
+        terminal are all allowed.
+
+        Returns True if applied, False if ignored by the guard (or the room
+        doesn't exist). Unlike the other methods here, a database error is
+        NOT swallowed: the caller must be able to tell "ignored on purpose"
+        (answer 200, the worker must not retry) from "could not save"
+        (answer 500, the worker should retry).
+        """
+        patch: dict[str, str | float | list[str] | None] = {
+            "status": status,
+            "filename": filename,
+            "duration_sec": duration_sec,
+            "unreadable_tracks": unreadable_tracks,
+            "skipped_tracks": skipped_tracks,
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        if start_ns is not None:
+            patch["start_ns"] = start_ns
+
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            result = await session.execute(
+                text("""
+                    UPDATE rooms
+                    SET full_audio_info = full_audio_info || CAST(:patch AS JSONB)
+                    WHERE id = :id
+                      AND full_audio_info ->> 'job_id' = :job_id
+                      AND COALESCE(full_audio_info ->> 'status', '') NOT IN ('completed', 'partial', 'failed')
+                    RETURNING id
+                """),
+                {"id": room_id, "job_id": job_id, "patch": json.dumps(patch)},
+            )
+            await session.commit()
+            return result.fetchone() is not None
 
 
 # --------------- Singleton ---------------

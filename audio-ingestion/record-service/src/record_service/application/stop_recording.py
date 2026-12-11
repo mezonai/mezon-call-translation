@@ -19,6 +19,7 @@ from record_service.application.finalize import complete_or_abort
 from record_service.application.report_event import ReportEvent
 from record_service.application.retry import with_retry
 from record_service.application.session_registry import SessionRegistry
+from record_service.domain.errors import error_code
 from record_service.domain.models import RecordingStatus, UploadedPart
 from record_service.domain.policies import RecordingPolicy
 from record_service.domain.ports import BlobStorage, SessionStateRepository
@@ -152,10 +153,16 @@ class StopRecording:
                         "Uploaded final part %d (%d bytes) for %s", part_number, len(payload), session_id
                     )
                 except Exception as exc:  # noqa: BLE001
+                    code = error_code(exc)
+                    outcome = "recording is truncated" if session.parts else "track is lost, nothing was uploaded"
+                    session.mark_upload_failed()
                     logger.error(
-                        "Failed to flush final part for %s, finalizing with parts uploaded so far: %s",
+                        "Failed to flush final part for %s, %s: %s: %r",
                         session_id,
+                        outcome,
+                        code,
                         exc,
+                        extra={"alert_key": f"upload_failed:{code}"},
                     )
 
             await complete_or_abort(session, self._blob_storage, self._policy)

@@ -16,6 +16,7 @@ class MetadataEventType(StrEnum):
     ROOM_STARTED = "room_started"
     ROOM_ENDED = "room_ended"
     ROOM_RECORD_DONE = "room_record_done"
+    ROOM_FULL_AUDIO_DONE = "room_full_audio_done"
     ROOM_SUMMARY_DONE = "room_summary_done"
 
     @classmethod

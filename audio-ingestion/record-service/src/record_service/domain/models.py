@@ -10,6 +10,13 @@ import time
 from dataclasses import dataclass, field
 
 
+# The agent's streaming Ogg writer emits one page for each 20ms Opus packet.
+# Even a one-byte Opus silence packet therefore occupies a 27-byte Ogg header,
+# one lacing byte and one payload byte. This is a conservative corruption/
+# truncation baseline, not an assumed speech bitrate.
+OGG_OPUS_MIN_BYTES_PER_SECOND = 29 * 50
+
+
 class RecordingStatus(str, enum.Enum):
     RECORDING = "recording"
     GRACE_WAIT = "grace_wait"      # PLAN.md D5 tier 2: stream dropped abruptly, waiting for reconnect
@@ -73,13 +80,25 @@ class RecordingSession:
     def next_part_number(self) -> int:
         return len(self.parts) + 1
 
+    def mark_upload_failed(self) -> None:
+        """Audio was lost here: orchestrator alerts on this even for a `completed` recording."""
+        offset_ms = int((time.time() - self.started_at) * 1000)
+        # Closed at once (end set), so it does not block a later high_drop_rate annotation.
+        self.quality_annotations.append(
+            QualityAnnotation(start_offset_ms=offset_ms, end_offset_ms=offset_ms, reason="upload_failed")
+        )
+
     def bit_depth_bytes(self) -> int:
         return 2  # PCM16
 
     def expected_bytes(self, at: float | None = None) -> float:
-        """PLAN.md D11: sanity-check baseline, elapsed time x nominal byte rate."""
+        """Sanity-check baseline using the stored format's minimum byte rate."""
         elapsed = (at or self.ended_at or time.time()) - self.started_at
-        bytes_per_second = self.sample_rate * self.channels * self.bit_depth_bytes()
+        if self.object_key.endswith(".ogg"):
+            bytes_per_second = OGG_OPUS_MIN_BYTES_PER_SECOND
+        else:
+            # Retain recovery compatibility for old persisted PCM sessions.
+            bytes_per_second = self.sample_rate * self.channels * self.bit_depth_bytes()
         return max(0.0, elapsed) * bytes_per_second
 
     def is_byte_rate_suspect(self, tolerance: float) -> bool:

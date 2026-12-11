@@ -236,7 +236,7 @@ class TranscriptCorrectionService:
                 )
 
             except Exception as e:
-                logger.error(f"Failed to correct chunk {start_idx}->{end_idx - 1} for room {room_id}: {e}")
+                logger.warning(f"Failed to correct chunk {start_idx}->{end_idx - 1} for room {room_id}: {e}")
                 raise
 
             # ── Flush progress after each successful chunk ──────────────
@@ -249,7 +249,7 @@ class TranscriptCorrectionService:
                 room_id, corrected_messages, chunk_progress,
             )
             if not flushed:
-                logger.error(f"Failed to flush progress at chunk {start_idx}->{end_idx - 1} for room {room_id}")
+                logger.warning(f"Failed to flush progress at chunk {start_idx}->{end_idx - 1} for room {room_id}")
                 raise RuntimeError(f"DB flush failed at chunk ending idx {end_idx - 1}")
 
             logger.info(f"✅ Flushed chunk {start_idx}->{end_idx - 1} for room {room_id}")
