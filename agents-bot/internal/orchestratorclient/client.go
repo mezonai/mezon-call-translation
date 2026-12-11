@@ -1,5 +1,5 @@
 // Package orchestratorclient is the agents-bot's HTTP client for forwarding
-// chat messages to the orchestrator's SSE broadcast endpoint.
+// chat messages and tracking summary DM deliveries with the orchestrator.
 package orchestratorclient
 
 import (
@@ -10,6 +10,15 @@ import (
 	"strings"
 	"time"
 )
+
+type HTTPError struct {
+	Path       string
+	StatusCode int
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("orchestratorclient: %s HTTP %d", e.Path, e.StatusCode)
+}
 
 type Client struct {
 	baseURL string
@@ -23,6 +32,33 @@ func New(baseURL, apiKey string) *Client {
 		apiKey:  apiKey,
 		http:    &http.Client{Timeout: 5 * time.Second},
 	}
+}
+
+type MeetingSummary struct {
+	Summary     string              `json:"summary"`
+	ActionItems map[string][]string `json:"action_items"`
+	Detail      []string            `json:"detail"`
+}
+
+type RoomSummary struct {
+	RoomID          string           `json:"room_id"`
+	RoomName        string           `json:"room_name"`
+	SummaryData     MeetingSummary   `json:"summary_data"`
+	CreatedAt       string           `json:"created_at"`
+	FinalizedAt     string           `json:"finalized_at"`
+	SpeechDurations []SpeechDuration `json:"speech_durations"`
+}
+
+type SpeechDuration struct {
+	ParticipantIdentity string  `json:"participant_identity"`
+	DurationSeconds     float64 `json:"duration"`
+}
+
+type Participant struct {
+	Identity string `json:"identity"`
+	Name     string `json:"name"`
+	State    string `json:"state"`
+	JoinedAt int64  `json:"joined_at"`
 }
 
 // PushChatExternal forwards a meeting room chat message to orchestrator,
