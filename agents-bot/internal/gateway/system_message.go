@@ -137,14 +137,6 @@ func (g *Gateway) sendSystemMessage(
 		return nil, fmt.Errorf("send system message: encode request: %w", err)
 	}
 
-	endpoint := strings.TrimRight(g.cfg.MezonSystemAPIURL, "/") +
-		"/mezon.api.Mezon/SendSystemMessage"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("send system message: build request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/proto")
-	req.Header.Set("Accept", "application/proto")
 	if err := g.waitMezonRate(ctx, 1); err != nil {
 		return nil, fmt.Errorf("send system message: %w", err)
 	}
@@ -161,6 +153,20 @@ func (g *Gateway) sendSystemMessage(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+
+	// Resolve the node after the rate wait and session renewal, so a send
+	// that waited goes to the node the SDK moved to in the meantime.
+	baseURL, err := g.systemAPIBaseURL()
+	if err != nil {
+		return nil, fmt.Errorf("send system message: %w", err)
+	}
+	endpoint := strings.TrimRight(baseURL, "/") + "/mezon.api.Mezon/SendSystemMessage"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("send system message: build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/proto")
+	req.Header.Set("Accept", "application/proto")
 	req.Header.Set("Authorization", "Bearer "+token)
 
 	// Once sent, let the request finish even if ctx is cancelled, for example
@@ -185,4 +191,30 @@ func (g *Gateway) sendSystemMessage(
 		return nil, fmt.Errorf("send system message: decode acknowledgement: %w", err)
 	}
 	return ack, nil
+}
+
+// systemAPIBaseURL returns the base URL for SendSystemMessage: the configured
+// MEZON_SYSTEM_API_URL when set, otherwise the node the SDK REST client talks
+// to right now. The SDK moves that node when a reconnect fails over to a
+// healthy endpoint, so sends follow it instead of a fixed, possibly refused,
+// address.
+func (g *Gateway) systemAPIBaseURL() (string, error) {
+	var api *mezon.MezonApi
+	if g.client != nil {
+		api = g.client.Api()
+	}
+	return systemAPIBase(g.cfg.MezonSystemAPIURL, api)
+}
+
+func systemAPIBase(configured string, api *mezon.MezonApi) (string, error) {
+	if configured = strings.TrimSpace(configured); configured != "" {
+		return configured, nil
+	}
+	if api == nil {
+		return "", fmt.Errorf("mezon client is not logged in")
+	}
+	if current := api.CurrentBasePath(); current != "" {
+		return current, nil
+	}
+	return "", fmt.Errorf("mezon API base URL is unknown")
 }

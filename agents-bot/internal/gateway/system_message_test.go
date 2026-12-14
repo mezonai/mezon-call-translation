@@ -291,3 +291,32 @@ func TestMezonSessionTokenReusesValidSDKSession(t *testing.T) {
 		t.Fatal("nil client accepted")
 	}
 }
+
+// With MEZON_SYSTEM_API_URL unset, the base URL is read from the SDK REST
+// client at call time, so it follows a failover onto another node.
+func TestSystemAPIBase(t *testing.T) {
+	api := mezon.NewMezonApi("bot-secret", "https://sock:7350", 0)
+
+	if got, err := systemAPIBase(" http://127.0.0.1:7350 ", api); err != nil || got != "http://127.0.0.1:7350" {
+		t.Fatalf("configured URL: got %q, %v", got, err)
+	}
+	if got, err := systemAPIBase("", api); err != nil || got != "https://sock:7350" {
+		t.Fatalf("SDK node: got %q, %v", got, err)
+	}
+
+	// What the SDK does when a reconnect moves to a healthy endpoint.
+	api.SetBasePath("https://sock2:7350")
+	if got, err := systemAPIBase("", api); err != nil || got != "https://sock2:7350" {
+		t.Fatalf("after failover: got %q, %v", got, err)
+	}
+
+	if _, err := systemAPIBase("", nil); err == nil {
+		t.Fatal("no SDK client and no configured URL accepted")
+	}
+	if _, err := systemAPIBase("", mezon.NewMezonApi("bot-secret", "", 0)); err == nil {
+		t.Fatal("empty SDK base path accepted")
+	}
+	if _, err := (&Gateway{}).systemAPIBaseURL(); err == nil {
+		t.Fatal("gateway without client accepted")
+	}
+}

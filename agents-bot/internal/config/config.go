@@ -32,7 +32,8 @@ type Config struct {
 	InternalAPISecret   string
 
 	// Post-meeting summary DM delivery. SendSystemMessage is an HTTP-only
-	// Mezon API, so its base URL is separate from the SDK gateway address.
+	// Mezon API called outside the SDK. Empty means: send it to the node the
+	// SDK REST client currently uses, following its failovers.
 	MezonSystemAPIURL    string
 	MeetingDetailBaseURL string
 	MeetingTimezone      string
@@ -63,7 +64,7 @@ func FromEnv() (Config, error) {
 		MezonTLSInsecure:     getEnv("MEZON_TLS_INSECURE", "") == "true",
 		OrchestratorBaseURL:  getEnv("ORCHESTRATOR_BASE_URL", "http://localhost:8002"),
 		InternalAPISecret:    getEnv("INTERNAL_API_SECRET", ""),
-		MezonSystemAPIURL:      getEnv("MEZON_SYSTEM_API_URL", "http://127.0.0.1:7350"),
+		MezonSystemAPIURL:      getEnv("MEZON_SYSTEM_API_URL", ""),
 		MeetingDetailBaseURL:   strings.TrimSpace(getEnv("MEETING_DETAIL_BASE_URL", "")),
 		MeetingTimezone:        getEnv("MEETING_TIMEZONE", "Asia/Ho_Chi_Minh"),
 		RedisHost:              getEnv("REDIS_HOST", "localhost"),

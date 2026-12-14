@@ -17,4 +17,4 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 )
 
-replace github.com/quangledang23/mezon-sdk-go => github.com/hoangdo-nccplus/mezon-sdk-go v0.0.0-20261214054831-afe22ecb154c
+replace github.com/quangledang23/mezon-sdk-go => github.com/hoangdo-nccplus/mezon-sdk-go v0.0.0-20261214092502-3b7addd955ef
