@@ -19,8 +19,31 @@ type MeetingMessageData struct {
 }
 
 type MeetingContent struct {
-	Embed []MeetingEmbed `json:"embed"`
+	Embed      []MeetingEmbed     `json:"embed"`
+	Components []MeetingActionRow `json:"components,omitempty"`
 }
+
+type MeetingActionRow struct {
+	Components []MeetingButtonComponent `json:"components"`
+}
+
+type MeetingButtonComponent struct {
+	ID        string            `json:"id"`
+	Type      int               `json:"type"`
+	Component MeetingLinkButton `json:"component"`
+}
+
+type MeetingLinkButton struct {
+	Label string `json:"label"`
+	Style int    `json:"style"`
+	URL   string `json:"url"`
+}
+
+// Mezon EMessageComponentType.BUTTON and EButtonMessageStyle.LINK wire values.
+const (
+	meetingButtonType = 1
+	meetingLinkStyle  = 5
+)
 
 type MeetingEmbed struct {
 	Title       string       `json:"title"`
@@ -113,10 +136,21 @@ func buildSummaryContent(data MeetingMessageData) *MeetingContent {
 		{Name: "Người tham gia", Value: strings.Join(lines, "\n"), Inline: false},
 		{Name: "Nội dung cuộc hội thoại", Value: text, Inline: false},
 	}
+	content := &MeetingContent{Embed: []MeetingEmbed{embed}}
 	if link := strings.TrimSpace(data.DetailURL); link != "" {
-		embed.Fields = append(embed.Fields, EmbedField{Name: "Xem chi tiết:", Value: link, Inline: false})
+		content.Components = []MeetingActionRow{{
+			Components: []MeetingButtonComponent{{
+				ID:   "meeting-details",
+				Type: meetingButtonType,
+				Component: MeetingLinkButton{
+					Label: "Xem bản ghi chi tiết",
+					Style: meetingLinkStyle,
+					URL:   link,
+				},
+			}},
+		}}
 	}
-	return &MeetingContent{Embed: []MeetingEmbed{embed}}
+	return content
 }
 
 // The backend stores Context and Key Discussions together in one string.

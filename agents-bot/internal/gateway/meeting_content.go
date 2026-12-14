@@ -19,7 +19,7 @@ func encodeMeetingContent(content *MeetingContent) ([]byte, error) {
 	// Don't mutate the card reused for the other recipients.
 	card := content.Embed[0]
 	card.Fields = append([]EmbedField(nil), card.Fields...)
-	copyContent := MeetingContent{Embed: []MeetingEmbed{card}}
+	copyContent := MeetingContent{Embed: []MeetingEmbed{card}, Components: content.Components}
 	marshal := func() ([]byte, error) {
 		var buf bytes.Buffer
 		encoder := json.NewEncoder(&buf)
@@ -38,7 +38,7 @@ func encodeMeetingContent(content *MeetingContent) ([]byte, error) {
 		return encoded, nil
 	}
 
-	// Shorten the summary paragraph only, preserving statistics and detail link.
+	// Shorten the summary paragraph only, preserving statistics and the detail button.
 	original := []rune(card.Fields[1].Value)
 	left, right, best := 0, len(original), -1
 	for left <= right {
