@@ -36,6 +36,8 @@ type Config struct {
 	MezonSystemAPIURL    string
 	MeetingDetailBaseURL string
 	MeetingTimezone      string
+	SummaryDMMaxPerRoom  int // Recipients of one room sent to in parallel.
+	SummaryDMMaxRooms    int // Rooms (summary DM tasks) processed in parallel.
 	SummaryDMEnabled     bool
 	MezonSendRate        int // SendSystemMessage requests per second.
 
@@ -91,9 +93,17 @@ func FromEnv() (Config, error) {
 		return Config{}, fmt.Errorf("config: invalid SUMMARY_DM_ENABLED: %w", err)
 	}
 	cfg.SummaryDMEnabled = enabled
-	cfg.MezonSendRate, err = strconv.Atoi(getEnv("SUMMARY_DM_RATE_PER_SEC", "100"))
+	cfg.MezonSendRate, err = strconv.Atoi(getEnv("SUMMARY_DM_RATE_PER_SEC", "80"))
 	if err != nil || cfg.MezonSendRate < 1 {
 		return Config{}, fmt.Errorf("config: SUMMARY_DM_RATE_PER_SEC must be a positive integer (requests per second)")
+	}
+	cfg.SummaryDMMaxPerRoom, err = strconv.Atoi(getEnv("SUMMARY_DM_MAX_PER_ROOM", "10"))
+	if err != nil || cfg.SummaryDMMaxPerRoom < 1 {
+		return Config{}, fmt.Errorf("config: SUMMARY_DM_MAX_PER_ROOM must be a positive integer")
+	}
+	cfg.SummaryDMMaxRooms, err = strconv.Atoi(getEnv("SUMMARY_DM_MAX_ROOMS", "10"))
+	if err != nil || cfg.SummaryDMMaxRooms < 1 {
+		return Config{}, fmt.Errorf("config: SUMMARY_DM_MAX_ROOMS must be a positive integer")
 	}
 	if _, err := time.LoadLocation(cfg.MeetingTimezone); err != nil {
 		return Config{}, fmt.Errorf("config: invalid MEETING_TIMEZONE: %w", err)

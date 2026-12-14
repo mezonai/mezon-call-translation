@@ -64,7 +64,7 @@ func TestMezonSendRate(t *testing.T) {
 		value string
 		want  int
 	}{
-		{"", 100}, {"25", 25}, {"1", 1}, {"0", 0}, {"-1", 0}, {"invalid", 0},
+		{"", 80}, {"25", 25}, {"1", 1}, {"0", 0}, {"-1", 0}, {"invalid", 0},
 	} {
 		t.Run(tc.value, func(t *testing.T) {
 			t.Setenv("SUMMARY_DM_RATE_PER_SEC", tc.value)
@@ -77,6 +77,58 @@ func TestMezonSendRate(t *testing.T) {
 			}
 			if err != nil || cfg.MezonSendRate != tc.want {
 				t.Fatalf("rate=%d err=%v, want %d", cfg.MezonSendRate, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSummaryDMMaxPerRoom(t *testing.T) {
+	t.Setenv("MEZON_BOT_ID", "test-bot")
+	t.Setenv("MEZON_BOT_TOKEN", "test-secret")
+	t.Setenv("SUMMARY_DM_ENABLED", "false")
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{
+		{"", 10}, {"25", 25}, {"1", 1}, {"0", 0}, {"-1", 0}, {"invalid", 0},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("SUMMARY_DM_MAX_PER_ROOM", tc.value)
+			cfg, err := FromEnv()
+			if tc.want == 0 {
+				if err == nil || !strings.Contains(err.Error(), "SUMMARY_DM_MAX_PER_ROOM") {
+					t.Fatalf("expected validation error, got %v", err)
+				}
+				return
+			}
+			if err != nil || cfg.SummaryDMMaxPerRoom != tc.want {
+				t.Fatalf("max per room=%d err=%v, want %d", cfg.SummaryDMMaxPerRoom, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSummaryDMMaxRooms(t *testing.T) {
+	t.Setenv("MEZON_BOT_ID", "test-bot")
+	t.Setenv("MEZON_BOT_TOKEN", "test-secret")
+	t.Setenv("SUMMARY_DM_ENABLED", "false")
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{
+		{"", 10}, {"25", 25}, {"1", 1}, {"0", 0}, {"-1", 0}, {"invalid", 0},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("SUMMARY_DM_MAX_ROOMS", tc.value)
+			cfg, err := FromEnv()
+			if tc.want == 0 {
+				if err == nil || !strings.Contains(err.Error(), "SUMMARY_DM_MAX_ROOMS") {
+					t.Fatalf("expected validation error, got %v", err)
+				}
+				return
+			}
+			if err != nil || cfg.SummaryDMMaxRooms != tc.want {
+				t.Fatalf("max rooms=%d err=%v, want %d", cfg.SummaryDMMaxRooms, err, tc.want)
 			}
 		})
 	}

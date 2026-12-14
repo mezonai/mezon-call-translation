@@ -106,12 +106,23 @@ func (g *Gateway) Run(ctx context.Context) error {
 	logging.L.Info("agents-bot: clans cached", "count", g.client.Clans.Size())
 	if g.cfg.SummaryDMEnabled {
 		logging.L.Info("agents-bot: summary DMs enabled")
+		consumerDone := make(chan struct{})
 		defer func() {
+			// Let running summary tasks record their results and ACK before
+			// Redis is closed.
+			select {
+			case <-consumerDone:
+			case <-time.After(30 * time.Second):
+				logging.L.Warn("agents-bot: summary DM tasks still running at shutdown")
+			}
 			if g.summaryStream != nil {
 				_ = g.summaryStream.Close()
 			}
 		}()
-		go g.runSummaryStreamConsumer(ctx)
+		go func() {
+			defer close(consumerDone)
+			g.runSummaryStreamConsumer(ctx)
+		}()
 	} else {
 		logging.L.Info("agents-bot: summary DMs disabled")
 	}

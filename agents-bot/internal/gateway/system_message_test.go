@@ -97,7 +97,7 @@ func TestSummaryDMChannelUsesCachedIDs(t *testing.T) {
 	g := &Gateway{dmChannels: map[string]summaryDMChannel{"participant": want}}
 	// A cache hit must succeed without an SDK client or network access.
 	for i := 0; i < 2; i++ {
-		got, err := g.summaryDMChannelFor("participant")
+		got, err := g.summaryDMChannelFor(context.Background(), "participant")
 		if err != nil || got != want {
 			t.Fatalf("channel=%+v err=%v, want %+v", got, err, want)
 		}
@@ -153,9 +153,9 @@ func TestSummaryDMChannelCacheMiss(t *testing.T) {
 			if err := client.Login(); err == nil || client.ChannelManager() == nil {
 				t.Fatalf("expected initialized manager with disconnected socket, got %v", err)
 			}
-			g := &Gateway{client: client}
+			g := &Gateway{client: client, summaryDMLimiter: rate.NewLimiter(100, 1)}
 			for i := 0; i < 2; i++ {
-				got, err := g.summaryDMChannelFor(participantID)
+				got, err := g.summaryDMChannelFor(context.Background(), participantID)
 				cached, exists := g.dmChannels[participantID]
 				if channelID == 0 {
 					if err == nil || exists {

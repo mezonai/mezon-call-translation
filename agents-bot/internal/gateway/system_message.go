@@ -19,17 +19,25 @@ type summaryDMChannel struct {
 }
 
 // summaryDMChannelFor caches nonzero channel IDs until send failure or restart.
-func (g *Gateway) summaryDMChannelFor(participantID string) (summaryDMChannel, error) {
-	// Serialize cache misses as well as map access so concurrent sends cannot
-	// resolve the same participant twice.
+func (g *Gateway) summaryDMChannelFor(ctx context.Context, participantID string) (summaryDMChannel, error) {
+	// The mutex guards only the map. Holding it during the Mezon calls below
+	// would make every other recipient wait for this one.
 	g.dmChannelsMu.Lock()
-	defer g.dmChannelsMu.Unlock()
-	if channel, ok := g.dmChannels[participantID]; ok {
-		return channel, nil
+	cached, ok := g.dmChannels[participantID]
+	g.dmChannelsMu.Unlock()
+	if ok {
+		return cached, nil
 	}
+
 	if g.client == nil || g.client.ChannelManager() == nil {
 		return summaryDMChannel{}, fmt.Errorf("send summary DM: Mezon channel manager is unavailable")
 	}
+	// CreateDMChannel makes two Mezon requests: CreateChannelDesc and ChannelJoin.
+	if err := g.waitMezonRate(ctx, 2); err != nil {
+		return summaryDMChannel{}, fmt.Errorf("send summary DM: create DM channel for %s: %w", participantID, err)
+	}
+	// Two sends to the same participant may both get here. That is rare and
+	// harmless: Mezon returns the existing DM channel to the second one.
 	channel, err := g.client.ChannelManager().CreateDMChannel(participantID)
 	if err != nil {
 		return summaryDMChannel{}, fmt.Errorf("send summary DM: create DM channel for %s: %w", participantID, err)
@@ -38,11 +46,28 @@ func (g *Gateway) summaryDMChannelFor(participantID string) (summaryDMChannel, e
 		return summaryDMChannel{}, fmt.Errorf("send summary DM: no DM channel returned for %s", participantID)
 	}
 	resolved := summaryDMChannel{ClanID: channel.ClanId, ChannelID: channel.ChannelId}
+
+	g.dmChannelsMu.Lock()
+	defer g.dmChannelsMu.Unlock()
 	if g.dmChannels == nil {
 		g.dmChannels = make(map[string]summaryDMChannel)
 	}
 	g.dmChannels[participantID] = resolved
 	return resolved, nil
+}
+
+// waitMezonRate takes one permit per Mezon request from the limiter shared by
+// all summary DMs. Burst 1 spaces permits evenly, including across rooms.
+func (g *Gateway) waitMezonRate(ctx context.Context, requests int) error {
+	if g.summaryDMLimiter == nil {
+		return fmt.Errorf("rate limiter is unavailable")
+	}
+	for range requests {
+		if err := g.summaryDMLimiter.Wait(ctx); err != nil {
+			return fmt.Errorf("wait for rate limit: %w", err)
+		}
+	}
+	return nil
 }
 
 // sendSummaryDM resolves the participant's Mezon DM channel and sends the
@@ -63,7 +88,13 @@ func (g *Gateway) sendSummaryDM(
 		return nil, fmt.Errorf("send summary DM: Mezon client is unavailable")
 	}
 
-	dmChannel, err := g.summaryDMChannelFor(participantID)
+	// Renew an expiring session before taking rate permits. Otherwise parallel
+	// sends would pile up behind the renewal and then go out in one burst.
+	if _, err := g.mezonSessionToken(); err != nil {
+		return nil, fmt.Errorf("send summary DM: obtain Mezon session: %w", err)
+	}
+
+	dmChannel, err := g.summaryDMChannelFor(ctx, participantID)
 	if err != nil {
 		return nil, err
 	}
@@ -114,13 +145,8 @@ func (g *Gateway) sendSystemMessage(
 	}
 	req.Header.Set("Content-Type", "application/proto")
 	req.Header.Set("Accept", "application/proto")
-	if g.summaryDMLimiter == nil {
-		return nil, fmt.Errorf("send system message: rate limiter is unavailable")
-	}
-	// All summary sends share this limiter. Burst 1 spaces permits at the
-	// configured number of requests per second, including across rooms.
-	if err := g.summaryDMLimiter.Wait(ctx); err != nil {
-		return nil, fmt.Errorf("send system message: wait for rate limit: %w", err)
+	if err := g.waitMezonRate(ctx, 1); err != nil {
+		return nil, fmt.Errorf("send system message: %w", err)
 	}
 
 	// This raw HTTP call bypasses SDK request guards. Obtain a valid session
@@ -137,7 +163,10 @@ func (g *Gateway) sendSystemMessage(
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	resp, err := g.systemHTTP.Do(req)
+	// Once sent, let the request finish even if ctx is cancelled, for example
+	// at shutdown: Mezon may already have the message, and recording it as
+	// failed would send it again on retry. systemHTTP's timeout still bounds it.
+	resp, err := g.systemHTTP.Do(req.WithContext(context.WithoutCancel(ctx)))
 	if err != nil {
 		return nil, fmt.Errorf("send system message: HTTP request: %w", err)
 	}

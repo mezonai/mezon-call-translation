@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -62,43 +61,7 @@ func (g *Gateway) handleDMSummaryTask(ctx context.Context, task *DMSummaryTask) 
 		return fmt.Errorf("claim summary DM recipients: %w", err)
 	}
 
-	failedCount := 0
-	for _, participantID := range claimedRecipients {
-		sendCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		ack, sendErr := g.sendSummaryDM(sendCtx, participantID, messageContent)
-		cancel()
-		result := orchestratorclient.SummaryDMResult{RecipientID: participantID, Status: "sent"}
-		if sendErr != nil {
-			result.Status = "failed"
-			result.Error = sendErr.Error()
-		} else {
-			result.ChannelID = strconv.FormatInt(ack.GetChannelId(), 10)
-			result.MessageID = strconv.FormatInt(ack.GetMessageId(), 10)
-		}
-		reportCtx, reportCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		if err := g.summaryOrch.ReportSummaryDMResult(reportCtx, task.RoomID, result); err != nil {
-			logging.L.Error("agents-bot: record summary DM result failed",
-				append(logging.ErrAttrs(err), "room_id", task.RoomID, "participant_id", participantID)...)
-		}
-		reportCancel()
-		if sendErr != nil {
-			failedCount++
-			// Delivery is independent per participant: one invalid/unreachable DM
-			// must not prevent the remaining attendees from receiving a summary.
-			logging.L.Error(
-				"agents-bot: send summary DM failed",
-				append(logging.ErrAttrs(sendErr), "room_id", task.RoomID, "participant_id", participantID)...,
-			)
-			continue
-		}
-		logging.L.Info(
-			"agents-bot: summary DM sent",
-			"room_id", task.RoomID,
-			"participant_id", participantID,
-			"channel_id", ack.GetChannelId(),
-			"message_id", ack.GetMessageId(),
-		)
-	}
+	failedCount := g.deliverSummaryDMs(ctx, task.RoomID, claimedRecipients, messageContent)
 	if failedCount > 0 {
 		return fmt.Errorf("send summary DM failed for %d/%d claimed recipient(s)", failedCount, len(claimedRecipients))
 	}
