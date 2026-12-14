@@ -99,8 +99,8 @@ func New(cfg config.Config) (*Gateway, error) {
 // Blocks until ctx is cancelled.
 func (g *Gateway) Run(ctx context.Context) error {
 	logging.L.Info("agents-bot: logging into Mezon")
-	if err := g.client.Login(); err != nil {
-		return fmt.Errorf("gateway: mezon login: %w", err)
+	if err := loginWithRetry(ctx, g.client.Login); err != nil {
+		return err
 	}
 	logging.L.Info("agents-bot: logged in", "client_id", g.client.ClientID)
 	logging.L.Info("agents-bot: clans cached", "count", g.client.Clans.Size())
