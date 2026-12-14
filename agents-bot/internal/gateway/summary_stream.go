@@ -32,6 +32,12 @@ type summaryStreamClient interface {
 	Close() error
 }
 
+// summaryStreamKeepAliver is implemented by streams that can keep running
+// messages from being reclaimed.
+type summaryStreamKeepAliver interface {
+	KeepAlive(ctx context.Context, stream, group, consumer string, ids ...string) error
+}
+
 type redisSummaryStream struct {
 	client *redis.Client
 }
@@ -125,6 +131,19 @@ func (r *redisSummaryStream) Ack(ctx context.Context, stream, group string, ids 
 	return r.client.XAck(ctx, stream, group, ids...).Err()
 }
 
+// KeepAlive resets the idle time of pending messages this consumer is still
+// processing, so XAUTOCLAIM does not hand them out again. JUSTID keeps the
+// delivery count (used for the DLQ limit) unchanged.
+func (r *redisSummaryStream) KeepAlive(ctx context.Context, stream, group, consumer string, ids ...string) error {
+	return r.client.XClaimJustID(ctx, &redis.XClaimArgs{
+		Stream:   stream,
+		Group:    group,
+		Consumer: consumer,
+		MinIdle:  0,
+		Messages: ids,
+	}).Err()
+}
+
 func (r *redisSummaryStream) Close() error {
 	return r.client.Close()
 }
@@ -192,7 +211,9 @@ func stringField(values map[string]any, key string) string {
 
 // runSummaryStreamConsumer consumes DMSummaryTask entries from the shared Redis Stream
 // using a consumer group. Retryable failures stay un-acked in the PEL for
-// XAUTOCLAIM up to SummaryDMMaxDeliveries, then move to <stream>:dlq.
+// XAUTOCLAIM up to SummaryDMMaxDeliveries, then move to <stream>:dlq. Up to
+// SummaryDMMaxRooms tasks run at once; it returns only after the running tasks
+// have finished.
 func (g *Gateway) runSummaryStreamConsumer(ctx context.Context) {
 	if g.summaryStream == nil {
 		logging.L.Error("agents-bot: summary DM Redis stream client not initialized")
@@ -210,6 +231,10 @@ func (g *Gateway) runSummaryStreamConsumer(ctx context.Context) {
 	if claimIdle <= 0 {
 		claimIdle = defaultSummaryDMClaimIdle
 	}
+
+	rooms := newSummaryRoomPool(g.cfg.SummaryDMMaxRooms)
+	defer rooms.wait()
+	go g.keepRunningSummaryTasksAlive(ctx, rooms, stream, group, consumer, claimIdle/3)
 
 	backoff := time.Second
 	groupReady := false
@@ -244,11 +269,17 @@ func (g *Gateway) runSummaryStreamConsumer(ctx context.Context) {
 		// Reclaim un-acked pending tasks (failed deliveries or crashed bots).
 		if time.Since(lastClaimCheck) >= claimIdle/2 {
 			lastClaimCheck = time.Now()
-			g.reclaimPendingSummaryTasks(ctx, stream, group, consumer, claimIdle)
+			g.reclaimPendingSummaryTasks(ctx, rooms, stream, group, consumer, claimIdle)
 		}
 
+		// Read only when a room slot is free, so tasks this bot cannot start
+		// yet stay in Redis.
+		if !rooms.acquire(ctx) {
+			return
+		}
 		messages, err := g.summaryStream.ReadGroup(ctx, stream, group, consumer, blockTimeout)
 		if err != nil {
+			rooms.release()
 			if ctx.Err() != nil {
 				return
 			}
@@ -268,14 +299,71 @@ func (g *Gateway) runSummaryStreamConsumer(ctx context.Context) {
 		}
 		backoff = time.Second
 
-		for _, msg := range messages {
-			g.processSummaryStreamMessage(ctx, stream, group, msg)
+		if len(messages) == 0 {
+			rooms.release()
+			continue
+		}
+		for i, msg := range messages {
+			// The first message uses the slot taken before reading.
+			if i > 0 && !rooms.acquire(ctx) {
+				return
+			}
+			g.startSummaryTask(ctx, rooms, stream, group, msg)
+		}
+	}
+}
+
+// startSummaryTask processes msg in the background on a slot taken with
+// rooms.acquire.
+func (g *Gateway) startSummaryTask(
+	ctx context.Context,
+	rooms *summaryRoomPool,
+	stream, group string,
+	msg redis.XMessage,
+) {
+	rooms.start(msg.ID, func() {
+		g.processSummaryStreamMessage(ctx, stream, group, msg)
+	})
+}
+
+// keepRunningSummaryTasksAlive periodically resets the Redis idle time of the
+// tasks this bot is processing. Without it, a room that takes longer than the
+// claim idle time would be returned by XAUTOCLAIM, raising its delivery count
+// toward the DLQ limit, or picked up by another agents-bot instance.
+func (g *Gateway) keepRunningSummaryTasksAlive(
+	ctx context.Context,
+	rooms *summaryRoomPool,
+	stream, group, consumer string,
+	interval time.Duration,
+) {
+	keeper, ok := g.summaryStream.(summaryStreamKeepAliver)
+	if !ok || interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		ids := rooms.ids()
+		if len(ids) == 0 {
+			continue
+		}
+		if err := keeper.KeepAlive(ctx, stream, group, consumer, ids...); err != nil && ctx.Err() == nil {
+			logging.L.Warn(
+				"agents-bot: keep running summary DM tasks alive failed",
+				append(logging.ErrAttrs(err), "stream", stream, "group", group, "count", len(ids))...,
+			)
 		}
 	}
 }
 
 func (g *Gateway) reclaimPendingSummaryTasks(
 	ctx context.Context,
+	rooms *summaryRoomPool,
 	stream, group, consumer string,
 	minIdle time.Duration,
 ) {
@@ -292,7 +380,15 @@ func (g *Gateway) reclaimPendingSummaryTasks(
 			return
 		}
 		for _, msg := range messages {
-			g.processSummaryStreamMessage(ctx, stream, group, msg)
+			// A task running longer than minIdle can be returned here too; it is
+			// already being handled.
+			if rooms.running(msg.ID) {
+				continue
+			}
+			if !rooms.acquire(ctx) {
+				return
+			}
+			g.startSummaryTask(ctx, rooms, stream, group, msg)
 		}
 		if len(messages) == 0 || nextStart == "" || nextStart == "0-0" {
 			return

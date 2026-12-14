@@ -39,7 +39,9 @@ All via environment variables (`internal/config/config.go`), loaded from a `.env
 | `INTERNAL_API_SECRET` | when summary DMs enabled | `""` (unset) | Shared Bearer secret for orchestrator chat push and summary DM claim and result calls. Set the same value in both services. |
 | `MEZON_SYSTEM_API_URL` | no | `http://127.0.0.1:7350` | Base URL of the Mezon API HTTP listener that exposes `SendSystemMessage`. |
 | `SUMMARY_DM_ENABLED` | no | `false` | Enable the summary DM Redis Stream consumer and DM delivery. Restart after changing. Requires orchestrator `SUMMARY_DM_ENQUEUE_ENABLED=true` to receive tasks. |
-| `SUMMARY_DM_RATE_PER_SEC` | no | `100` | Positive integer limiting SendSystemMessage requests per second across all rooms in this agents-bot process. Burst allowance is one. Restart after changing. |
+| `SUMMARY_DM_RATE_PER_SEC` | no | `80` | Positive integer limiting summary DM requests to Mezon per second, across all rooms in this agents-bot process. Sending takes one permit; creating a DM channel takes two. Burst allowance is one. Restart after changing. |
+| `SUMMARY_DM_MAX_PER_ROOM` | no | `10` | Positive integer limiting how many recipients of one room are sent to in parallel. Restart after changing. |
+| `SUMMARY_DM_MAX_ROOMS` | no | `10` | Positive integer limiting how many rooms (summary DM tasks) are processed in parallel. Unstarted tasks stay in Redis. Restart after changing. |
 | `MEETING_DETAIL_BASE_URL` | when summary DMs enabled | None | Recipient-accessible frontend URL prefix; the room UUID is appended. Required and validated at startup when `SUMMARY_DM_ENABLED=true`. Put the real environment-specific URL in the server's uncommitted `.env`; replace the example placeholder. |
 | `MEETING_TIMEZONE` | no | `Asia/Ho_Chi_Minh` | IANA timezone for meeting timestamps in the summary DM. |
 | `REDIS_HOST` | when summary DMs enabled | `localhost` | Hostname of the shared Redis instance used by `orchestrator_service`. |
@@ -56,7 +58,7 @@ All via environment variables (`internal/config/config.go`), loaded from a `.env
 
 ## Running standalone
 
-Summary delivery caches each participant's DM clan and nonzero channel IDs in memory, avoiding repeated `CreateDMChannel` calls. A send error removes that participant's cached channel, and restart clears the cache. The shared send limiter covers `SendSystemMessage` HTTP calls within one process. Channel creation and other SDK calls have separate behavior and are outside this limiter.
+Summary delivery caches each participant's DM clan and nonzero channel IDs in memory, avoiding repeated `CreateDMChannel` calls. A send error removes that participant's cached channel, and restart clears the cache. Recipients of one room are sent to in parallel, up to `SUMMARY_DM_MAX_PER_ROOM`, and up to `SUMMARY_DM_MAX_ROOMS` rooms run at once, so at most their product of sends is in flight. While a room runs, the bot resets its Redis idle time (`XCLAIM ... JUSTID`) every third of `SUMMARY_DM_CLAIM_IDLE_MS`, so a long room is not reclaimed and its delivery count does not grow toward `SUMMARY_DM_MAX_DELIVERIES`. On shutdown the bot stops reading tasks and waits up to 30 seconds for running ones to record their results. The shared limiter covers `SendSystemMessage` and DM channel creation within one process. Other SDK calls, such as login and socket heartbeats, are outside this limiter.
 
 ```bash
 go build ./cmd/agents-bot
