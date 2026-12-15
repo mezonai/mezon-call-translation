@@ -1,6 +1,6 @@
 # ============================================================================
 # STT Service Requirements
-# Batch Speech-to-Text service with Whisper, VAD, and Gipformer fallback
+# Batch Speech-to-Text service with Whisper and VAD
 # ============================================================================
 
 # Web Framework (Health check & Prometheus metrics)
@@ -8,9 +8,9 @@ fastapi>=0.104.0
 uvicorn[standard]>=0.24.0
 
 # Speech-to-Text Engines
-faster-whisper==1.2.1          # Marker VAD / Whisper ASR
-sherpa-onnx>=1.12.0            # CPU Gipformer fallback for unresolved VAD chunks
+faster-whisper==1.2.1          # Silero VAD / Whisper ASR
 huggingface-hub>=0.24.0        # Model download / cache
+av>=11,<19                    # faster-whisper 1.2.1 cannot decode audio with av 19
 
 # Storage & Queue
 minio>=7.2.0                   # MinIO S3 client for downloading audio recordings

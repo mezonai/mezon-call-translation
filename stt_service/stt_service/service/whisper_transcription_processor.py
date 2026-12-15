@@ -21,8 +21,8 @@ from dataclasses import dataclass
 import numpy as np
 from minio import Minio
 from stt_service.service.redis.redis_producer_service import RedisProducerService
-from stt_service.service.whisper_marker_transcriber import (
-    MarkerWhisperTranscriber,
+from stt_service.service.whisper_vad_transcriber import (
+    VadWhisperTranscriber,
 )
 from stt_service.utils.decorator import singleton
 
@@ -100,7 +100,7 @@ class WhisperTranscriptionProcessor:
     def __init__(self):
         self._config = get_config()
         self._minio_client: Optional[Minio] = None
-        self._marker_transcriber: Optional[MarkerWhisperTranscriber] = None
+        self._transcriber: Optional[VadWhisperTranscriber] = None
         self._initialized = False
         self._temp_dir: Optional[Path] = None
         self._redis_producer: Optional[RedisProducerService] = None
@@ -147,21 +147,18 @@ class WhisperTranscriptionProcessor:
             logger.error(f"Failed to verify MinIO bucket: {e}")
             raise
         
-        # Initialize the tested marker/VAD Whisper engine.  Keep the legacy
+        # Initialize the tested VAD Whisper engine.  Keep the legacy
         # faster-whisper behavior: model_size is a model name and faster-
         # whisper resolves/downloads its own Hugging Face cache.
         whisper_config = self._config.whisper
-        marker_path = Path(__file__).resolve().parents[1] / "assets" / "whisper_marker.wav"
         configured_language = whisper_config.language.strip()
         logger.info(
-            "Loading marker Whisper model '%s' via faster-whisper (CPU, compute_type=%s)...",
+            "Loading Whisper model '%s' via faster-whisper (CPU, compute_type=%s)...",
             whisper_config.model_size,
             whisper_config.compute_type,
         )
-        self._marker_transcriber = MarkerWhisperTranscriber(
+        self._transcriber = VadWhisperTranscriber(
             model_size=whisper_config.model_size,
-            gipformer_model_path=whisper_config.gipformer_model_path,
-            marker_path=marker_path,
             compute_type=whisper_config.compute_type,
             cpu_threads=whisper_config.cpu_threads,
             temperature=whisper_config.temperature,
@@ -170,8 +167,8 @@ class WhisperTranscriptionProcessor:
             language=None if not configured_language or configured_language.lower() == "auto" else configured_language,
         )
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._marker_transcriber.initialize)
-        logger.info("Marker Whisper model loaded: %s", whisper_config.model_size)
+        await loop.run_in_executor(None, self._transcriber.initialize)
+        logger.info("Whisper model loaded: %s", whisper_config.model_size)
 
         # We now feed raw PCM16 straight in as a pre-decoded np.ndarray
         # (see _pcm16_bytes_to_float32), skipping decode_audio()'s own
@@ -185,7 +182,7 @@ class WhisperTranscriptionProcessor:
         if audio_config.sample_rate != WHISPER_SAMPLE_RATE:
             raise RuntimeError(
                 f"Capture sample_rate ({audio_config.sample_rate}) does not match "
-                f"marker Whisper's required sampling_rate ({WHISPER_SAMPLE_RATE}) -- raw PCM is fed "
+                f"Whisper's required sampling_rate ({WHISPER_SAMPLE_RATE}) -- raw PCM is fed "
                 f"in directly without resampling, see _pcm16_bytes_to_float32."
             )
         if audio_config.channels != 1:
@@ -279,9 +276,9 @@ class WhisperTranscriptionProcessor:
         Returns:
             Tuple of (number of batches sent, full transcript text)
         """
-        if not self._marker_transcriber:
-            raise RuntimeError("Marker Whisper model not initialized")
-        transcriber = self._marker_transcriber
+        if not self._transcriber:
+            raise RuntimeError("Whisper model not initialized")
+        transcriber = self._transcriber
         
         if not audio_path.exists():
             raise FileNotFoundError(f"Audio file not found: {audio_path}")
@@ -355,20 +352,20 @@ class WhisperTranscriptionProcessor:
                 # Collect segments into batches
                 current_batch = []
                 
-                for marker_segment in transcriber.iter_segments(prepared_audio):
+                for vad_segment in transcriber.iter_segments(prepared_audio):
                     if consumer_stopped.is_set():
                         return
                     base_meta = {
-                        "engine": "whisper_marker_v1",
+                        "engine": "whisper_word_pack_v1",
                         "timestamp_source": "vad_span",
                     }
-                    if marker_segment.metadata:
-                        base_meta.update(marker_segment.metadata)
+                    if vad_segment.metadata:
+                        base_meta.update(vad_segment.metadata)
                         
                     segment = TranscriptionSegment(
-                        start=marker_segment.start,
-                        end=marker_segment.end,
-                        text=marker_segment.text,
+                        start=vad_segment.start,
+                        end=vad_segment.end,
+                        text=vad_segment.text,
                         confidence=None,
                         metadata=base_meta
                     )
@@ -381,6 +378,21 @@ class WhisperTranscriptionProcessor:
                         publish('batch', current_batch.copy(), wait_for_enqueue=True)
                         current_batch.clear()
                 
+                stats = prepared_audio.stats
+                logger.info(
+                    "Transcription stats for %s: audio=%.1fs speech=%.1fs spans=%d chunks=%d "
+                    "whisper_calls=%d rerun_empty=%d rerun_repetition=%d decode=%.1fs",
+                    audio_path.name,
+                    len(prepared_audio.audio) / WHISPER_SAMPLE_RATE,
+                    prepared_audio.duration_after_vad_sec,
+                    len(prepared_audio.spans),
+                    len(prepared_audio.packed_chunks),
+                    stats.whisper_calls,
+                    stats.rerun_empty,
+                    stats.rerun_repetition,
+                    stats.elapsed_sec,
+                )
+
                 # Send remaining segments as final batch
                 if current_batch:
                     publish('batch', current_batch, wait_for_enqueue=True)
@@ -622,27 +634,17 @@ class WhisperTranscriptionProcessor:
             await self._redis_producer.close()
         
         # Release model/VAD references before the worker is torn down.
-        if self._marker_transcriber:
-            self._marker_transcriber.shutdown()
+        if self._transcriber:
+            self._transcriber.shutdown()
 
         # Reset state
-        self._marker_transcriber = None
+        self._transcriber = None
         self._minio_client = None
         self._redis_producer = None
         self._initialized = False
         
         logger.info("✅ WhisperTranscriptionProcessor shutdown complete")
 
-
-    def gipformer_health_status(self) -> dict[str, Any]:
-        """Adapt the dedicated Gipformer service for the app health checker."""
-        if self._marker_transcriber is None:
-            return {
-                "status": "unhealthy",
-                "initialized": False,
-                "error": "Whisper/Gipformer transcription engine is not initialized",
-            }
-        return self._marker_transcriber.gipformer_health_status()
 
 
 # ============================================================

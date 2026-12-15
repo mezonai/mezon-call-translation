@@ -18,9 +18,8 @@ Useful options:
 - `--kokoro-voices <comma-separated names>`
 - `--all-kokoro-voices`
 
-The setup script downloads the Gipformer fallback model used by STT, the
-Kokoro model used by the standalone TTS service, and the Orchestrator
-bi-encoder model. It creates `.env` files from each service's template and
+The setup script downloads the Kokoro model used by the standalone TTS service
+and the Orchestrator bi-encoder model. It creates `.env` files from each service's template and
 installs Python dependencies into service-local virtual environments.
 
 ## Models
@@ -28,7 +27,6 @@ installs Python dependencies into service-local virtual environments.
 Individual downloaders are also available:
 
 ```bash
-bash scripts/download-gipformer-model.sh
 bash scripts/download-kokoro-model.sh
 bash scripts/download-bi-encoder-model.sh
 ```

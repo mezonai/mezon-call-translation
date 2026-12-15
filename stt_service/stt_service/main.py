@@ -80,14 +80,9 @@ async def lifespan(app: FastAPI):
     redis_manager = get_connection_manager()
     await redis_manager.connect()
 
-    # 2. Load ASR engines (Whisper + Gipformer fallback)
+    # 2. Load the ASR engine (Whisper)
     whisper_processor = WhisperTranscriptionProcessor()
     await whisper_processor.initialize()
-    health_service = get_health_service()
-    health_service.register_health_check(
-        "gipformer_fallback",
-        whisper_processor.gipformer_health_status,
-    )
 
     # 3. Start Redis stream consumer after model assets are ready
     transcription_queue = RedisTranscriptionQueueService()
@@ -107,7 +102,6 @@ async def lifespan(app: FastAPI):
         await transcription_queue.stop()
     if whisper_processor is not None:
         await whisper_processor.shutdown()
-    get_health_service().unregister_health_check("gipformer_fallback")
     try:
         await redis_manager.disconnect()
     except Exception as e:

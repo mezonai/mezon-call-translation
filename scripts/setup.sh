@@ -9,7 +9,6 @@ STT_SERVICE_DIR="$PROJECT_ROOT/stt_service"
 ORCHESTRATOR_DIR="$PROJECT_ROOT/Architect_MultiClient_Server/orchestrator_service"
 TTS_SERVICE_DIR="$PROJECT_ROOT/Architect_MultiClient_Server/tts_service"
 MODELS_DIR="$PROJECT_ROOT/models"
-GIPFORMER_MODEL_DIR="$MODELS_DIR/gipformer-model"
 KOKORO_MODEL_DIR="$MODELS_DIR/kokoro_models"
 BI_ENCODER_MODEL_DIR="$MODELS_DIR/bi-encoder-model"
 
@@ -89,8 +88,6 @@ setup_venv() {
 mkdir -p "$MODELS_DIR"
 
 if [[ "$SKIP_MODELS" == false ]]; then
-    bash "$SCRIPT_DIR/download-gipformer-model.sh" --output "$GIPFORMER_MODEL_DIR"
-
     kokoro_args=("$SCRIPT_DIR/download-kokoro-model.sh" --output models/kokoro_models)
     if [[ "$ALL_KOKORO_VOICES" == true ]]; then
         kokoro_args+=(--all-voices)
@@ -107,8 +104,6 @@ if [[ "$SKIP_ENV" == false ]]; then
     setup_env "$ORCHESTRATOR_DIR"
     setup_env "$TTS_SERVICE_DIR"
 
-    [[ -f "$STT_SERVICE_DIR/.env" ]] && \
-        set_env_value "$STT_SERVICE_DIR/.env" WHISPER_GIPFORMER_MODEL_PATH "$GIPFORMER_MODEL_DIR"
     [[ -f "$TTS_SERVICE_DIR/.env" ]] && \
         set_env_value "$TTS_SERVICE_DIR/.env" TTS_MODEL_PATH "$KOKORO_MODEL_DIR"
     [[ -f "$ORCHESTRATOR_DIR/.env" ]] && \
