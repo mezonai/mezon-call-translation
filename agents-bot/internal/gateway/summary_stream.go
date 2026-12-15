@@ -134,6 +134,12 @@ func (r *redisSummaryStream) Ack(ctx context.Context, stream, group string, ids 
 // KeepAlive resets the idle time of pending messages this consumer is still
 // processing, so XAUTOCLAIM does not hand them out again. JUSTID keeps the
 // delivery count (used for the DLQ limit) unchanged.
+//
+// MinIdle 0 also takes back a message that another consumer has reclaimed in
+// the meantime (for example after this bot stalled past the claim idle time).
+// That cannot happen with one agents-bot instance, the current deployment. If
+// several instances run, keep alive only messages XPENDING still lists for this
+// consumer.
 func (r *redisSummaryStream) KeepAlive(ctx context.Context, stream, group, consumer string, ids ...string) error {
 	return r.client.XClaimJustID(ctx, &redis.XClaimArgs{
 		Stream:   stream,

@@ -230,3 +230,140 @@ func TestStartedSendFinishesWhenContextIsCancelled(t *testing.T) {
 		t.Fatalf("send started before shutdown was reported as ack=%v err=%v", ack, err)
 	}
 }
+
+// summaryResultRecorder serves the orchestrator result endpoint and Mezon
+// sends handled by onSend, and records every reported result by recipient.
+type summaryResultRecorder struct {
+	mu      sync.Mutex
+	results map[string]orchestratorclient.SummaryDMResult
+	sends   int
+}
+
+func (r *summaryResultRecorder) result(id string) (orchestratorclient.SummaryDMResult, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	res, ok := r.results[id]
+	return res, ok
+}
+
+func newSummaryResultGateway(t *testing.T, maxPerRoom int, limiter *rate.Limiter, onSend func()) (*Gateway, *summaryResultRecorder) {
+	t.Helper()
+	rec := &summaryResultRecorder{results: map[string]orchestratorclient.SummaryDMResult{}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v2/apps/authenticate/token", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := proto.Marshal(&mezonapi.Session{Token: testMezonToken(), UserId: 999})
+		_, _ = w.Write(body)
+	})
+	mux.HandleFunc("POST /mezon.api.Mezon/SendSystemMessage", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		rec.mu.Lock()
+		rec.sends++
+		rec.mu.Unlock()
+		onSend()
+		body, _ := proto.Marshal(&rtapi.ChannelMessageAck{ChannelId: 1, MessageId: 2})
+		_, _ = w.Write(body)
+	})
+	mux.HandleFunc("POST /api/v2/rooms/room-1/summary-dm/result", func(w http.ResponseWriter, r *http.Request) {
+		var result orchestratorclient.SummaryDMResult
+		if err := json.NewDecoder(r.Body).Decode(&result); err != nil {
+			t.Error(err)
+		}
+		rec.mu.Lock()
+		rec.results[result.RecipientID] = result
+		rec.mu.Unlock()
+		_, _ = io.WriteString(w, `{"status":"ok"}`)
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	g := &Gateway{
+		client:           testMezonClient(t, server.URL),
+		cfg:              config.Config{MezonSystemAPIURL: server.URL, SummaryDMMaxPerRoom: maxPerRoom},
+		summaryOrch:      orchestratorclient.New(server.URL, "internal-api-key"),
+		systemHTTP:       &http.Client{Timeout: 5 * time.Second},
+		summaryDMLimiter: limiter,
+		dmChannels:       map[string]summaryDMChannel{},
+	}
+	return g, rec
+}
+
+func TestSlowRateLimitDoesNotFailSends(t *testing.T) {
+	// The next permit is a minute away. A per-recipient deadline shorter than
+	// that would make the limiter fail at once ("would exceed context deadline").
+	limiter := rate.NewLimiter(rate.Every(time.Minute), 1)
+	limiter.Allow()
+	g, rec := newSummaryResultGateway(t, 1, limiter, func() {})
+	g.dmChannels["1"] = summaryDMChannel{ChannelID: 1}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	go func() { done <- g.deliverSummaryDMs(ctx, "room-1", []string{"1"}, exampleMeetingContent()) }()
+
+	time.Sleep(200 * time.Millisecond)
+	if res, ok := rec.result("1"); ok {
+		t.Fatalf("send gave up while waiting for the rate limiter: %+v", res)
+	}
+	cancel() // Shutdown is the only thing that ends the wait.
+	if failed := <-done; failed != 1 {
+		t.Errorf("failed = %d, want 1", failed)
+	}
+	if res, ok := rec.result("1"); !ok || res.Status != "failed" {
+		t.Errorf("result after shutdown = %+v (recorded=%v), want failed", res, ok)
+	}
+}
+
+func TestShutdownRecordsUnstartedRecipientsAsFailedWithoutSending(t *testing.T) {
+	const recipientCount, maxPerRoom = 30, 2
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	inFlight := make(chan struct{}, maxPerRoom)
+	// The first sends are still at Mezon when the bot shuts down.
+	g, rec := newSummaryResultGateway(t, maxPerRoom, rate.NewLimiter(rate.Inf, 1), func() {
+		inFlight <- struct{}{}
+		<-ctx.Done()
+	})
+	var recipients []string
+	for i := 1; i <= recipientCount; i++ {
+		id := strconv.Itoa(i)
+		recipients = append(recipients, id)
+		g.dmChannels[id] = summaryDMChannel{ChannelID: int64(i)}
+	}
+
+	done := make(chan int, 1)
+	go func() { done <- g.deliverSummaryDMs(ctx, "room-1", recipients, exampleMeetingContent()) }()
+	for range maxPerRoom {
+		<-inFlight
+	}
+	cancel()
+
+	var failed int
+	select {
+	case failed = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("delivery did not stop after shutdown")
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.sends != maxPerRoom {
+		t.Errorf("Mezon sends = %d, want only the %d started before shutdown", rec.sends, maxPerRoom)
+	}
+	if want := recipientCount - maxPerRoom; failed != want {
+		t.Errorf("failed = %d, want %d", failed, want)
+	}
+	sent, notSent := 0, 0
+	for _, id := range recipients {
+		res, ok := rec.results[id]
+		switch {
+		case !ok:
+			t.Errorf("recipient %s has no recorded result; it would stay pending", id)
+		case res.Status == "sent":
+			sent++ // Sends already at Mezon finish and are recorded as sent.
+		case res.Status == "failed" && res.Error == "summary DM not sent: agents-bot stopped before sending":
+			notSent++
+		default:
+			t.Errorf("recipient %s: unexpected result %+v", id, res)
+		}
+	}
+	if sent != maxPerRoom || notSent != recipientCount-maxPerRoom {
+		t.Errorf("sent=%d notSent=%d, want %d and %d", sent, notSent, maxPerRoom, recipientCount-maxPerRoom)
+	}
+}
