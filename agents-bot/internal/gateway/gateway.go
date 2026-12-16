@@ -37,6 +37,7 @@ type Gateway struct {
 	client           *mezon.MezonClient
 	orch             orchestratorAPI
 	summaryOrch      *orchestratorclient.Client
+	summaryStream    summaryStreamClient
 	systemHTTP       *http.Client
 	summaryDMLimiter *rate.Limiter
 	dmChannelsMu     sync.Mutex
@@ -74,11 +75,16 @@ func New(cfg config.Config) (*Gateway, error) {
 	}
 
 	orchClient := orchestratorclient.New(cfg.OrchestratorBaseURL, cfg.InternalAPISecret)
+	var streamClient summaryStreamClient
+	if cfg.SummaryDMEnabled {
+		streamClient = newRedisSummaryStream(cfg.RedisHost, cfg.RedisPort, cfg.RedisPassword, cfg.RedisDB)
+	}
 	g := &Gateway{
 		cfg:              cfg,
 		client:           client,
 		orch:             orchClient,
 		summaryOrch:      orchClient,
+		summaryStream:    streamClient,
 		systemHTTP:       &http.Client{Timeout: 10 * time.Second},
 		summaryDMLimiter: rate.NewLimiter(rate.Limit(cfg.MezonSendRate), 1),
 		dmChannels:       make(map[string]summaryDMChannel),
@@ -93,14 +99,30 @@ func New(cfg config.Config) (*Gateway, error) {
 // Blocks until ctx is cancelled.
 func (g *Gateway) Run(ctx context.Context) error {
 	logging.L.Info("agents-bot: logging into Mezon")
-	if err := g.client.Login(); err != nil {
-		return fmt.Errorf("gateway: mezon login: %w", err)
+	if err := loginWithRetry(ctx, g.client.Login); err != nil {
+		return err
 	}
 	logging.L.Info("agents-bot: logged in", "client_id", g.client.ClientID)
 	logging.L.Info("agents-bot: clans cached", "count", g.client.Clans.Size())
 	if g.cfg.SummaryDMEnabled {
 		logging.L.Info("agents-bot: summary DMs enabled")
-		go g.runSummaryNotifier(ctx)
+		consumerDone := make(chan struct{})
+		defer func() {
+			// Let running summary tasks record their results and ACK before
+			// Redis is closed.
+			select {
+			case <-consumerDone:
+			case <-time.After(30 * time.Second):
+				logging.L.Warn("agents-bot: summary DM tasks still running at shutdown")
+			}
+			if g.summaryStream != nil {
+				_ = g.summaryStream.Close()
+			}
+		}()
+		go func() {
+			defer close(consumerDone)
+			g.runSummaryStreamConsumer(ctx)
+		}()
 	} else {
 		logging.L.Info("agents-bot: summary DMs disabled")
 	}

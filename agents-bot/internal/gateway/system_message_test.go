@@ -52,8 +52,18 @@ func TestSendSystemMessageProtobufHTTP(t *testing.T) {
 		var content MeetingContent
 		if err := json.Unmarshal([]byte(body.Content), &content); err != nil || len(content.Embed) != 1 {
 			t.Errorf("missing embed in protobuf content: %s err=%v", body.Content, err)
-		} else if len(content.Embed[0].Fields) != 3 || content.Embed[0].Fields[2].Value != "https://mezon.ai/developers/transcript-calls/room-1" {
+		} else if len(content.Embed[0].Fields) != 2 {
 			t.Errorf("unexpected card: %+v", content.Embed[0])
+		}
+		if len(content.Components) != 1 || len(content.Components[0].Components) != 1 {
+			t.Errorf("missing detail button: %s", body.Content)
+		} else {
+			button := content.Components[0].Components[0]
+			if button.Type != 1 || button.Component.Style != 5 ||
+				button.Component.Label != "Xem bản ghi chi tiết" ||
+				button.Component.URL != "https://mezon.ai/developers/transcript-calls/room-1" {
+				t.Errorf("unexpected detail button: %+v", button)
+			}
 		}
 
 		response, err := proto.Marshal(&rtapi.ChannelMessageAck{ChannelId: 456, MessageId: 789})
@@ -97,7 +107,7 @@ func TestSummaryDMChannelUsesCachedIDs(t *testing.T) {
 	g := &Gateway{dmChannels: map[string]summaryDMChannel{"participant": want}}
 	// A cache hit must succeed without an SDK client or network access.
 	for i := 0; i < 2; i++ {
-		got, err := g.summaryDMChannelFor("participant")
+		got, err := g.summaryDMChannelFor(context.Background(), "participant")
 		if err != nil || got != want {
 			t.Fatalf("channel=%+v err=%v, want %+v", got, err, want)
 		}
@@ -153,9 +163,9 @@ func TestSummaryDMChannelCacheMiss(t *testing.T) {
 			if err := client.Login(); err == nil || client.ChannelManager() == nil {
 				t.Fatalf("expected initialized manager with disconnected socket, got %v", err)
 			}
-			g := &Gateway{client: client}
+			g := &Gateway{client: client, summaryDMLimiter: rate.NewLimiter(100, 1)}
 			for i := 0; i < 2; i++ {
-				got, err := g.summaryDMChannelFor(participantID)
+				got, err := g.summaryDMChannelFor(context.Background(), participantID)
 				cached, exists := g.dmChannels[participantID]
 				if channelID == 0 {
 					if err == nil || exists {

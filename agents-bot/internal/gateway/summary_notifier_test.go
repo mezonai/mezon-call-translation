@@ -53,10 +53,21 @@ func TestMeetingEmbed(t *testing.T) {
 	want := []EmbedField{
 		{Name: "Người tham gia", Value: "Cuộc họp có 2 người tham gia, diễn ra trong 5.40 phút.\n- Tina: 2.70 phút (50.00%).\n- Silent attendee: 0.00 phút (0.00%)."},
 		{Name: "Nội dung cuộc hội thoại", Value: "Hoàng, Huy và Tâm trao đổi."},
-		{Name: "Xem chi tiết:", Value: "https://mezon.ai/developers/transcript-calls/room-1"},
 	}
 	if !reflect.DeepEqual(card.Fields, want) {
 		t.Fatalf("fields=%+v", card.Fields)
+	}
+	wantComponents := []MeetingActionRow{{
+		Components: []MeetingButtonComponent{{
+			ID: "meeting-details", Type: 1,
+			Component: MeetingLinkButton{
+				Label: "Xem bản ghi chi tiết", Style: 5,
+				URL: "https://mezon.ai/developers/transcript-calls/room-1",
+			},
+		}},
+	}}
+	if !reflect.DeepEqual(content.Components, wantComponents) {
+		t.Fatalf("components=%+v", content.Components)
 	}
 	encoded, err := encodeMeetingContent(content)
 	if err != nil {
@@ -71,6 +82,33 @@ func TestMeetingEmbed(t *testing.T) {
 	}
 	if _, exists := payload["embed"][0]["author"]; exists {
 		t.Fatal("author heading still serialized")
+	}
+	var decoded MeetingContent
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded.Components, wantComponents) {
+		t.Fatalf("encoded button lost: %s", encoded)
+	}
+}
+
+func TestSummaryWithoutDetailURLOmitsButton(t *testing.T) {
+	content := buildSummaryContent(MeetingMessageData{
+		Summary: &orchestratorclient.RoomSummary{
+			SummaryData: orchestratorclient.MeetingSummary{Summary: "Meeting content"},
+		},
+		DetailURL: "  ",
+	})
+	encoded, err := encodeMeetingContent(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := payload["components"]; exists {
+		t.Fatalf("button without URL serialized: %s", encoded)
 	}
 }
 
@@ -105,8 +143,8 @@ func TestEmbedTruncation(t *testing.T) {
 	if err := json.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Embed[0].Fields[2] != content.Embed[0].Fields[2] {
-		t.Fatal("detail links lost")
+	if !reflect.DeepEqual(decoded.Components, content.Components) {
+		t.Fatal("detail button lost")
 	}
 	if content.Embed[0].Fields[1].Value != text {
 		t.Fatal("input was mutated")

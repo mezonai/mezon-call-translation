@@ -3,39 +3,168 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mezonai/mezon-call-translation/agents-bot/internal/config"
 	"github.com/mezonai/mezon-call-translation/agents-bot/internal/orchestratorclient"
 	mezonapi "github.com/quangledang23/mezon-sdk-go/api"
 	"github.com/quangledang23/mezon-sdk-go/rtapi"
+	"github.com/redis/go-redis/v9"
 	"golang.org/x/time/rate"
 	"google.golang.org/protobuf/proto"
 )
 
-func TestSummaryDeliveryClaimsAndReports(t *testing.T) {
+type dlqEntry struct {
+	stream string
+	values map[string]any
+}
+
+type fakeSummaryStream struct {
+	mu            sync.Mutex
+	deliveryCount int64
+	dlqErr        error
+	ackedIDs      []string
+	dlqEntries    []dlqEntry
+}
+
+func (f *fakeSummaryStream) EnsureGroup(ctx context.Context, stream, group string) error { return nil }
+func (f *fakeSummaryStream) ReadGroup(ctx context.Context, stream, group, consumer string, block time.Duration) ([]redis.XMessage, error) {
+	return nil, nil
+}
+func (f *fakeSummaryStream) AutoClaim(ctx context.Context, stream, group, consumer string, minIdle time.Duration, start string) ([]redis.XMessage, string, error) {
+	return nil, "0-0", nil
+}
+func (f *fakeSummaryStream) DeliveryCount(ctx context.Context, stream, group, id string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deliveryCount == 0 {
+		return 1, nil
+	}
+	return f.deliveryCount, nil
+}
+func (f *fakeSummaryStream) MoveToDLQ(ctx context.Context, dlqStream string, values map[string]any) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dlqErr != nil {
+		return f.dlqErr
+	}
+	f.dlqEntries = append(f.dlqEntries, dlqEntry{stream: dlqStream, values: values})
+	return nil
+}
+func (f *fakeSummaryStream) Ack(ctx context.Context, stream, group string, ids ...string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ackedIDs = append(f.ackedIDs, ids...)
+	return nil
+}
+func (f *fakeSummaryStream) Close() error { return nil }
+
+func TestSummaryDeliveryClaimsReportsAndAckPolicy(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		claimStatus  int
-		claimed      []string
-		wantChannels []int64
-		wantResults  []orchestratorclient.SummaryDMResult
+		name          string
+		summaryText   string
+		claimStatus   int
+		claimed       []string
+		deliveryCount int64
+		dlqErr        error
+		wantClaims    int
+		wantChannels  []int64
+		wantResults   []orchestratorclient.SummaryDMResult
+		wantAcked     bool
+		wantDLQ       bool
 	}{
-		{name: "claim failure prevents sending", claimStatus: http.StatusServiceUnavailable},
-		{name: "already claimed recipients skipped", claimed: []string{}},
 		{
-			name:         "only claimed recipients sent and results reported",
+			name:        "empty summary is permanent error and acked without DLQ",
+			summaryText: "Key Discussions\nNo context section",
+			wantClaims:  0,
+			wantAcked:   true,
+			wantDLQ:     false,
+		},
+		{
+			name:        "claim 422 is permanent error and acked without DLQ",
+			claimStatus: http.StatusUnprocessableEntity,
+			wantClaims:  1,
+			wantAcked:   true,
+			wantDLQ:     false,
+		},
+		{
+			name:        "claim 429 is retryable and stays un-acked below max deliveries",
+			claimStatus: http.StatusTooManyRequests,
+			wantClaims:  1,
+			wantAcked:   false,
+			wantDLQ:     false,
+		},
+		{
+			name:        "claim 408 is retryable and stays un-acked below max deliveries",
+			claimStatus: http.StatusRequestTimeout,
+			wantClaims:  1,
+			wantAcked:   false,
+			wantDLQ:     false,
+		},
+		{
+			name:        "claim 503 prevents sending and keeps message un-acked",
+			claimStatus: http.StatusServiceUnavailable,
+			wantClaims:  1,
+			wantAcked:   false,
+			wantDLQ:     false,
+		},
+		{
+			name:       "already claimed recipients skipped and message acked",
+			claimed:    []string{},
+			wantClaims: 1,
+			wantAcked:  true,
+			wantDLQ:    false,
+		},
+		{
+			name:         "partial failure reports results and keeps message un-acked for retry",
 			claimed:      []string{"456", "123"},
+			wantClaims:   1,
 			wantChannels: []int64{456, 123},
 			wantResults: []orchestratorclient.SummaryDMResult{
 				{RecipientID: "456", Status: "failed", Error: "send system message: HTTP 500"},
 				{RecipientID: "123", Status: "sent", ChannelID: "321", MessageID: "888"},
 			},
+			wantAcked: false,
+			wantDLQ:   false,
+		},
+		{
+			name:          "retryable failure at max deliveries moves to DLQ and acks",
+			claimed:       []string{"456"},
+			deliveryCount: 5,
+			wantClaims:    1,
+			wantChannels:  []int64{456},
+			wantResults: []orchestratorclient.SummaryDMResult{
+				{RecipientID: "456", Status: "failed", Error: "send system message: HTTP 500"},
+			},
+			wantAcked: true,
+			wantDLQ:   true,
+		},
+		{
+			name:          "DLQ write failure leaves message un-acked in PEL",
+			claimStatus:   http.StatusServiceUnavailable,
+			deliveryCount: 5,
+			dlqErr:        errors.New("redis down"),
+			wantClaims:    1,
+			wantAcked:     false,
+			wantDLQ:       false,
+		},
+		{
+			name:         "all claimed recipients succeed and message is acked",
+			claimed:      []string{"123"},
+			wantClaims:   1,
+			wantChannels: []int64{123},
+			wantResults: []orchestratorclient.SummaryDMResult{
+				{RecipientID: "123", Status: "sent", ChannelID: "321", MessageID: "888"},
+			},
+			wantAcked: true,
+			wantDLQ:   false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -44,18 +173,6 @@ func TestSummaryDeliveryClaimsAndReports(t *testing.T) {
 			var sentChannels []int64
 			var results []orchestratorclient.SummaryDMResult
 			mux := http.NewServeMux()
-			mux.HandleFunc("GET /api/v2/summary/room/id/room-1", func(w http.ResponseWriter, r *http.Request) {
-				if got := r.Header.Get("Authorization"); got != "Bearer orch-token" {
-					t.Errorf("summary Authorization = %q, want Bearer orch-token", got)
-				}
-				_, _ = io.WriteString(w, `{"data":{"room_id":"room-1","summary_data":{"summary":"Context\nMeeting content"}}}`)
-			})
-			mux.HandleFunc("GET /api/v2/rooms/participant/room-1", func(w http.ResponseWriter, r *http.Request) {
-				if got := r.Header.Get("Authorization"); got != "Bearer orch-token" {
-					t.Errorf("participants Authorization = %q, want Bearer orch-token", got)
-				}
-				_, _ = io.WriteString(w, `{"participants":[{"identity":"123"},{"identity":"456"},{"identity":"789"}]}`)
-			})
 			mux.HandleFunc("POST /api/v2/rooms/room-1/summary-dm/claim", func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				claimCalls++
@@ -117,10 +234,19 @@ func TestSummaryDeliveryClaimsAndReports(t *testing.T) {
 			})
 			server := httptest.NewServer(mux)
 			defer server.Close()
+
+			stream := &fakeSummaryStream{deliveryCount: tc.deliveryCount, dlqErr: tc.dlqErr}
 			g := &Gateway{
-				client:      testMezonClient(t, server.URL),
-				cfg:         config.Config{MeetingTimezone: "UTC", MeetingDetailBaseURL: "https://example.com/room", MezonSystemAPIURL: server.URL},
-				summaryOrch: orchestratorclient.New(server.URL, "internal-api-key"), systemHTTP: server.Client(),
+				client: testMezonClient(t, server.URL),
+				cfg: config.Config{
+					MeetingTimezone:        "UTC",
+					MeetingDetailBaseURL:   "https://example.com/room",
+					MezonSystemAPIURL:      server.URL,
+					SummaryDMMaxDeliveries: 5,
+				},
+				summaryOrch:      orchestratorclient.New(server.URL, "internal-api-key"),
+				summaryStream:    stream,
+				systemHTTP:       server.Client(),
 				summaryDMLimiter: rate.NewLimiter(100, 1),
 				dmChannels: map[string]summaryDMChannel{
 					"123": {ChannelID: 123},
@@ -129,16 +255,32 @@ func TestSummaryDeliveryClaimsAndReports(t *testing.T) {
 				},
 			}
 			g.client.ClientID = "999"
-			event := orchestratorclient.MetadataEvent{}
-			event.Room.RoomID = "room-1"
-			err := g.handleRoomSummaryDone(context.Background(), &orchestratorclient.BotSession{AccessToken: "orch-token"}, event)
-			if (err != nil) != (tc.claimStatus != 0) {
-				t.Fatalf("unexpected handler error: %v", err)
+
+			summaryText := tc.summaryText
+			if summaryText == "" {
+				summaryText = "Context\nMeeting content"
 			}
+			summaryJSON, _ := json.Marshal(map[string]any{
+				"room_id":      "room-1",
+				"summary_data": map[string]any{"summary": summaryText},
+			})
+			msg := redis.XMessage{
+				ID: "1700000000000-0",
+				Values: map[string]any{
+					"task_id":      "task-1",
+					"room_id":      "room-1",
+					"room_name":    "daily",
+					"summary":      string(summaryJSON),
+					"participants": `[{"identity":"123","name":"Alice"},{"identity":"456","name":"Bob"},{"identity":"789","name":"Charlie"}]`,
+				},
+			}
+
+			g.processSummaryStreamMessage(context.Background(), "summary_dm:stream", "agents-bot-summary-dm", msg)
+
 			mu.Lock()
 			defer mu.Unlock()
-			if claimCalls != 1 {
-				t.Errorf("claim calls = %d, want 1", claimCalls)
+			if claimCalls != tc.wantClaims {
+				t.Errorf("claim calls = %d, want %d", claimCalls, tc.wantClaims)
 			}
 			if !reflect.DeepEqual(sentChannels, tc.wantChannels) {
 				t.Errorf("DM channel IDs = %v, want %v", sentChannels, tc.wantChannels)
@@ -146,6 +288,52 @@ func TestSummaryDeliveryClaimsAndReports(t *testing.T) {
 			if !reflect.DeepEqual(results, tc.wantResults) {
 				t.Errorf("reported results = %+v, want %+v", results, tc.wantResults)
 			}
+			wantAcked := []string(nil)
+			if tc.wantAcked {
+				wantAcked = []string{"1700000000000-0"}
+			}
+			if !reflect.DeepEqual(stream.ackedIDs, wantAcked) {
+				t.Errorf("acked IDs = %v, want %v", stream.ackedIDs, wantAcked)
+			}
+			if tc.wantDLQ {
+				if len(stream.dlqEntries) != 1 {
+					t.Fatalf("dlq entries = %d, want 1", len(stream.dlqEntries))
+				}
+				entry := stream.dlqEntries[0]
+				if entry.stream != "summary_dm:stream:dlq" {
+					t.Errorf("dlq stream = %q, want summary_dm:stream:dlq", entry.stream)
+				}
+				if entry.values["original_message_id"] != "1700000000000-0" || entry.values["times_delivered"] != "5" {
+					t.Errorf("unexpected dlq metadata: %+v", entry.values)
+				}
+				if entry.values["final_error"] == "" || entry.values["dead_letter_at"] == "" {
+					t.Errorf("missing dlq error/timestamp: %+v", entry.values)
+				}
+			} else if len(stream.dlqEntries) != 0 {
+				t.Errorf("unexpected dlq entries: %+v", stream.dlqEntries)
+			}
 		})
+	}
+}
+
+func TestParseDMSummaryTaskAndInvalidMessageAck(t *testing.T) {
+	if _, err := parseDMSummaryTask(map[string]any{"summary": "{}"}); err == nil {
+		t.Fatal("expected error for missing room_id")
+	}
+	if _, err := parseDMSummaryTask(map[string]any{"room_id": "room-1", "summary": "not-json"}); err == nil {
+		t.Fatal("expected error for invalid summary JSON")
+	}
+
+	stream := &fakeSummaryStream{}
+	g := &Gateway{summaryStream: stream}
+	g.processSummaryStreamMessage(context.Background(), "summary_dm:stream", "agents-bot-summary-dm", redis.XMessage{
+		ID:     "bad-1",
+		Values: map[string]any{"room_id": ""},
+	})
+	if !reflect.DeepEqual(stream.ackedIDs, []string{"bad-1"}) {
+		t.Fatalf("invalid message was not acked: %v", stream.ackedIDs)
+	}
+	if len(stream.dlqEntries) != 0 {
+		t.Fatalf("invalid message should not be pushed to DLQ: %+v", stream.dlqEntries)
 	}
 }

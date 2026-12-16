@@ -52,6 +52,7 @@ from orchestrator_service.services.postgresql.pg_transcript_repository import (
     PgTranscriptRepository,
     get_pg_transcript_repository,
 )
+from orchestrator_service.services.summary_dm_task_service import get_summary_dm_task_service
 from orchestrator_service.services.transcript_correction_service import (
     TranscriptCorrectionService,
     get_correction_service,
@@ -493,6 +494,7 @@ class SummaryService:
 
             metadata_channel = MetadataChannel()
             await metadata_channel.push_room_summary_done(room_id=room_id, room_name=(room_doc.room_name or "Unknown"))
+            await get_summary_dm_task_service().enqueue_room_summary_dm(str(room_id))
             return result
 
         else:
@@ -586,6 +588,7 @@ class SummaryService:
             await metadata_channel.push_room_summary_done(
                 room_id=str(room_id), room_name=room_doc.room_name or "Unknown"
             )
+            await get_summary_dm_task_service().enqueue_room_summary_dm(str(room_id))
         elif not summary_data_result:
             # Summary failed
             logger.warning(f"Summary failed for room {room_id}. Creating SUMMARY outbox task.")
@@ -665,6 +668,7 @@ class SummaryService:
                 await metadata_channel.push_room_summary_done(
                     room_id=room_id, room_name=summary_doc.room_name or "Unknown"
                 )
+                await get_summary_dm_task_service().enqueue_room_summary_dm(str(room_id))
                 return summary_data
             except Exception as e:
                 if isinstance(e, TopicCompletionNotFoundError) or "Cannot find completed topic from start_idx" in str(e):
@@ -730,6 +734,7 @@ class SummaryService:
             await metadata_channel.push_room_summary_done(
                 room_id=room_id, room_name=summary_doc.room_name or "Unknown"
             )
+            await get_summary_dm_task_service().enqueue_room_summary_dm(str(room_id))
 
             logger.info(
                 f"Successfully updated summary for room {room_id} and notified clients (success=True)"

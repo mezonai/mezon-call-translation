@@ -3,91 +3,62 @@ package orchestratorclient
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 )
 
-func TestSummaryMetadataFlow(t *testing.T) {
+func TestSummaryDMClaimAndResult(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/v2/auth/mezon/bot/login", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/v2/rooms/room-1/summary-dm/claim", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer internal-key" {
+			t.Fatalf("authorization = %q", got)
+		}
 		var body struct {
-			Account struct {
-				AppID string `json:"appid"`
-				Token string `json:"token"`
-			} `json:"account"`
+			RecipientIDs []string `json:"recipient_ids"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if body.Account.AppID != "bot-id" || body.Account.Token != "bot-token" {
-			t.Fatalf("unexpected credentials: %+v", body.Account)
+		if !reflect.DeepEqual(body.RecipientIDs, []string{"123", "456"}) {
+			t.Fatalf("recipient_ids = %v", body.RecipientIDs)
 		}
-		_ = json.NewEncoder(w).Encode(BotSession{AccessToken: "orch-token", RefreshToken: "refresh-token", ExpiresIn: 3600})
+		_ = json.NewEncoder(w).Encode(map[string]any{"recipient_ids": []string{"123"}})
 	})
-	mux.HandleFunc("GET /api/v2/sse/metadata", func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer orch-token" {
+	mux.HandleFunc("POST /api/v2/rooms/room-1/summary-dm/result", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer internal-key" {
 			t.Fatalf("authorization = %q", got)
 		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = fmt.Fprint(w, "event: connected\ndata: {\"connection_id\":\"1\"}\n\n")
-		_, _ = fmt.Fprint(w, "event: heartbeat\ndata: ping\n\n")
-		_, _ = fmt.Fprint(w, "data: {\"event_id\":\"event-1\",\"event_type\":\"room_summary_done\",\"room\":{\"room_id\":\"room-1\",\"room_name\":\"daily\"}}\n\n")
-	})
-	mux.HandleFunc("GET /api/v2/summary/room/id/room-1", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "ok",
-			"data": map[string]any{
-				"room_id":   "room-1",
-				"room_name": "daily",
-				"summary_data": map[string]any{
-					"summary":      "Deployment approved.",
-					"action_items": map[string][]string{"123": {"Deploy Friday"}},
-				},
-			},
-		})
-	})
-	mux.HandleFunc("GET /api/v2/rooms/participant/room-1", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "ok",
-			"participants": []map[string]any{
-				{"identity": "123", "name": "Tina", "state": "ACTIVE", "joined_at": 1},
-			},
-		})
+		var body SummaryDMResult
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body.RecipientID != "123" || body.Status != "sent" || body.ChannelID != "10" || body.MessageID != "20" {
+			t.Fatalf("unexpected result body: %+v", body)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
 
 	server := httptest.NewServer(mux)
 	defer server.Close()
-	client := New(server.URL, "")
+	client := New(server.URL, "internal-key")
 
-	session, err := client.AuthenticateBot(context.Background(), "bot-id", "bot-token")
+	claimed, err := client.ClaimSummaryDMs(context.Background(), "room-1", []string{"123", "456"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !reflect.DeepEqual(claimed, []string{"123"}) {
+		t.Fatalf("claimed = %v", claimed)
+	}
 
-	var received MetadataEvent
-	err = client.StreamMetadata(context.Background(), session.AccessToken, func(event MetadataEvent) error {
-		received = event
-		return nil
+	err = client.ReportSummaryDMResult(context.Background(), "room-1", SummaryDMResult{
+		RecipientID: "123",
+		Status:      "sent",
+		ChannelID:   "10",
+		MessageID:   "20",
 	})
-	if err == nil || received.EventID != "event-1" || received.Room.RoomID != "room-1" {
-		t.Fatalf("stream err=%v event=%+v", err, received)
-	}
-
-	summary, err := client.GetRoomSummary(context.Background(), session.AccessToken, received.Room.RoomID)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if summary.SummaryData.Summary != "Deployment approved." {
-		t.Fatalf("summary = %+v", summary)
-	}
-
-	participants, err := client.GetRoomParticipants(context.Background(), session.AccessToken, received.Room.RoomID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(participants) != 1 || participants[0].Identity != "123" {
-		t.Fatalf("participants = %+v", participants)
 	}
 }
