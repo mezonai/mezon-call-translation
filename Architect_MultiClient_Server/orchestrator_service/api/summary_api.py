@@ -19,6 +19,7 @@ from orchestrator_service.services.postgresql.pg_summary_repository import (
     PgSummaryRepository,
 )
 from orchestrator_service.services.summary_service import get_summary_service
+from orchestrator_service.utils.participant_identity import is_egress_identity
 from orchestrator_service.utils.time_convert import convert_to_iso_8601
 from orchestrator_service.utils.transcript_validators import RoomNamePath
 
@@ -96,7 +97,7 @@ async def get_summary_by_room_id(
 
     for p in room_participants:
         user_id = p.get("participant_identity")
-        if user_id and not user_id.startswith("EG_"):
+        if user_id and not is_egress_identity(user_id):
             speech_durations.append({"participant_identity": user_id, "duration": p.get("duration", 0.0)})
 
     summary_dict["speech_durations"] = speech_durations
