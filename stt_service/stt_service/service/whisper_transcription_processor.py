@@ -381,7 +381,7 @@ class WhisperTranscriptionProcessor:
                 stats = prepared_audio.stats
                 logger.info(
                     "Transcription stats for %s: audio=%.1fs speech=%.1fs spans=%d chunks=%d "
-                    "whisper_calls=%d rerun_empty=%d rerun_repetition=%d decode=%.1fs",
+                    "whisper_calls=%d rerun_empty=%d rerun_repetition=%d dropped_repetition=%d decode=%.1fs",
                     audio_path.name,
                     len(prepared_audio.audio) / WHISPER_SAMPLE_RATE,
                     prepared_audio.duration_after_vad_sec,
@@ -390,6 +390,7 @@ class WhisperTranscriptionProcessor:
                     stats.whisper_calls,
                     stats.rerun_empty,
                     stats.rerun_repetition,
+                    stats.dropped_repetition,
                     stats.elapsed_sec,
                 )
 

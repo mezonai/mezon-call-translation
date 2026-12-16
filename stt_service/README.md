@@ -23,9 +23,9 @@ The pipeline lives in `service/whisper_vad_transcriber.py` (decoding) and `servi
 2. **Packing**: consecutive spans are packed into chunks of at most 30 s with 0.5 s of silence between them. Each span records its position both in the chunk and in the recording.
 3. **Whisper decode**: one decode per chunk (`faster-whisper`, CPU) with `word_timestamps=True` and `vad_filter=False`. Known Whisper spam phrases (`HALLUCINATION_BLACKLIST`) are removed from the output.
 4. **Mapping**: each word goes to the span holding its midpoint (the nearest span if it falls in the silence). Word timestamps never become output timestamps.
-5. **Re-decode**: a span that received no word is decoded again on its own. If a chunk's decode loops (`compression_ratio` above 2.4), all its spans are decoded again; words from a span that still loops are dropped. A one-span chunk is never re-decoded.
+5. **Re-decode**: a span that received no word is decoded again on its own. If a chunk's decode loops (`compression_ratio` above 2.4), all its spans are decoded again; words from a span that still loops are dropped. A one-span chunk is never re-decoded, so if it loops its text is dropped. Every span whose whole text is dropped this way is logged as a warning and counted in `dropped_repetition`.
 
-Each output segment carries `engine: whisper_word_pack_v1`, Whisper's quality metrics, and `rerun`. One "Transcription stats" log line per recording reports the number of Whisper calls and re-decoded spans.
+Each output segment carries `engine: whisper_word_pack_v1`, Whisper's quality metrics, and `rerun`. One "Transcription stats" log line per recording reports the number of Whisper calls, re-decoded spans and spans dropped because their decode looped.
 
 Unit tests for packing and mapping (numpy only): `python -m unittest discover -s tests -v`.
 

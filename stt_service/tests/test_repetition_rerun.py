@@ -56,26 +56,39 @@ class RepetitionRerunTest(unittest.TestCase):
         self.assertEqual([s.text for s in segments], ["xin", "chào"])
         self.assertTrue(all(s.metadata["rerun"] for s in segments))
         self.assertEqual((stats.whisper_calls, stats.rerun_repetition, stats.rerun_empty), (3, 2, 0))
+        self.assertEqual(stats.dropped_repetition, 0)
 
-    def test_a_span_that_still_loops_is_dropped(self) -> None:
-        segments, _ = run(
-            [(0, 2), (4, 6)],
-            [[word("tên", 0.5, 17.0)], [word("tên", 0.2, 9.0)], [word("chào", 0.2)]],
-        )
+    def test_a_span_that_still_loops_is_dropped_and_counted(self) -> None:
+        # Whisper gives every word of one decode the same compression_ratio.
+        with self.assertLogs(level="WARNING") as logs:
+            segments, stats = run(
+                [(0, 2), (4, 6)],
+                [
+                    [word("tên", 0.5, 17.0), word("tên", 0.9, 17.0)],
+                    [word("tên", 0.2, 9.0), word("tên", 0.5, 9.0)],
+                    [word("chào", 0.2)],
+                ],
+            )
 
         self.assertEqual([(s.start, s.text) for s in segments], [(4.0, "chào")])
+        self.assertEqual(stats.dropped_repetition, 1)
+        self.assertIn("dropped", logs.output[0])
+        self.assertIn("2 words lost", logs.output[0])
 
-    def test_one_span_chunk_keeps_only_the_words_that_did_not_loop(self) -> None:
-        segments, stats = run([(0, 2)], [[word("chào", 0.2), word("tên", 0.8, 17.0)]])
+    def test_one_span_chunk_that_loops_is_dropped_and_counted(self) -> None:
+        with self.assertLogs(level="WARNING"):
+            segments, stats = run([(0, 2)], [[word("tên", 0.2, 17.0), word("tên", 0.8, 17.0)]])
 
-        self.assertEqual([s.text for s in segments], ["chào"])
-        self.assertEqual(stats.whisper_calls, 1)
+        self.assertEqual(segments, [])
+        self.assertEqual(stats.whisper_calls, 1)  # nothing to decode again: the span is the whole chunk
+        self.assertEqual(stats.dropped_repetition, 1)
 
-    def test_normal_decode_is_not_repeated(self) -> None:
+    def test_normal_decode_is_not_repeated_or_counted(self) -> None:
         segments, stats = run([(0, 2), (4, 6)], [[word("xin", 0.5), word("chào", 3.0)]])
 
         self.assertEqual([s.text for s in segments], ["xin", "chào"])
         self.assertEqual(stats.whisper_calls, 1)
+        self.assertEqual(stats.dropped_repetition, 0)
 
 
 if __name__ == "__main__":

@@ -71,6 +71,8 @@ class TranscriptionStats:
     whisper_calls: int = 0
     rerun_empty: int = 0
     rerun_repetition: int = 0
+    # Spans whose whole text was thrown away because its decode looped.
+    dropped_repetition: int = 0
     elapsed_sec: float = 0.0
 
 
@@ -372,7 +374,15 @@ class VadWhisperTranscriber:
                     chunk_idx, child["speech_id"], "repetition" if looped else "no word",
                 )
             stats.elapsed_sec += time.perf_counter() - started
-            slots = [[word for word in slot if not is_repetition(word)] for slot in slots]
+            for index, slot in enumerate(slots):
+                kept = [word for word in slot if not is_repetition(word)]
+                if slot and not kept:
+                    stats.dropped_repetition += 1
+                    logger.warning(
+                        "Chunk %d - span %d dropped: its decode looped (compression_ratio above %.1f), %d words lost",
+                        chunk_idx, children[index]["speech_id"], MAX_COMPRESSION_RATIO, len(slot),
+                    )
+                slots[index] = kept
 
             for index, (child, slot) in enumerate(zip(children, slots)):
                 text = " ".join(segment["text"] for segment in slot).strip()
