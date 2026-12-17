@@ -21,7 +21,14 @@ class MezonLLMService(BaseLLMService):
         )
 
     async def generate(
-        self, prompt: str, response_model: type[T], model: str, temperature: float, top_p: float, timeout: int
+        self,
+        prompt: str,
+        response_model: type[T],
+        model: str,
+        temperature: float,
+        top_p: float,
+        timeout: int,
+        room_id: str | None = None,
     ) -> T:
         response = await self.client.chat.completions.create(
             model=model,
@@ -36,5 +43,5 @@ class MezonLLMService(BaseLLMService):
         if not raw_text:
             raise ValueError("Empty response text from Mezon LLM")
 
-        parsed_json = extract_json_from_llm(raw_text)
+        parsed_json = extract_json_from_llm(raw_text, room_id=room_id)
         return response_model.model_validate(parsed_json)

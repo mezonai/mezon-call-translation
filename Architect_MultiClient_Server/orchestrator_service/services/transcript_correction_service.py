@@ -75,6 +75,7 @@ class TranscriptCorrectionService:
                 temperature=temperature,
                 top_p=top_p,
                 timeout=timeout,
+                room_id=room_id,
             )
 
         return await _inner()
