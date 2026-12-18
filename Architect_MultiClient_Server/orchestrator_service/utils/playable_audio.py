@@ -66,8 +66,11 @@ def playable_derivative(track: Track) -> PlayableAudio | None:
     LiveKit-era value that differs from the bucket record-service and
     audio-processing-service actually use.
     """
-    audio_info = track.audio_info or {}
+    return playable_from_audio_info(track.audio_info or {})
 
+
+def playable_from_audio_info(audio_info: dict) -> PlayableAudio | None:
+    """Same as playable_derivative, for callers that only hold tracks.audio_info."""
     object_key = _non_empty_str(audio_info.get("derivative_object_key"))
     bucket = _non_empty_str(audio_info.get("derivative_bucket")) if object_key else None
     if object_key is None:

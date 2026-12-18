@@ -13,6 +13,7 @@ from orchestrator_service.services.redis.redis_producer_service import (
 from orchestrator_service.services.room_audio_mix_service import get_room_audio_mix_service
 from orchestrator_service.services.summary_service import get_summary_service
 from orchestrator_service.utils.logger import get_logger
+from orchestrator_service.utils.playable_audio import playable_from_audio_info
 
 logger = get_logger(__name__)
 
@@ -220,10 +221,25 @@ class TranscriptionService:
         enqueued_tracks = []
         for track in valid_tracks:
             audio_info = track.get("audio_info") or {}
+            filename = track["filename"]
+            location = audio_info.get("location", "")
+            # A legacy .pcm capture has no header, and stt_service reads it as
+            # 16 kHz. Some were captured at 24 kHz, which stretches every
+            # timestamp by 1.5, so send the Ogg derivative when there is one.
+            playable = playable_from_audio_info(audio_info)
+            if playable:
+                filename = playable.object_key
+                if playable.bucket:
+                    location = f"s3://{playable.bucket}/{playable.object_key}"
+            elif filename.endswith(".pcm"):
+                logger.warning(
+                    f"Track {track['id']} has no Ogg derivative: transcribing the raw PCM as 16 kHz, "
+                    "timestamps are wrong if it was captured at another rate"
+                )
             task = TranscriptionTask(
                 egress_id=track["id"],
-                filename=track["filename"],
-                location=audio_info.get("location", ""),
+                filename=filename,
+                location=location,
                 duration=str(audio_info.get("duration_sec", "")),
                 started_at=str(audio_info.get("started_at_ns", "")),
                 ended_at=str(audio_info.get("ended_at_ns", "")),
@@ -232,7 +248,7 @@ class TranscriptionService:
             task_id = await producer.enqueue(task)
             enqueued_tracks.append({
                 "track_id": track["id"],
-                "filename": track["filename"],
+                "filename": filename,
                 "participant": track.get("participant_identity"),
                 "task_id": task_id,
             })
