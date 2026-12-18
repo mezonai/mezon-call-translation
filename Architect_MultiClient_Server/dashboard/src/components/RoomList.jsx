@@ -370,10 +370,10 @@ const RoomList = () => {
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                       {index + 1}
                     </td>
-                    <td className="px-6 py-4 min-w-[16rem] max-w-md">
+                    <td className="px-6 py-4">
                       {room.title ? (
-                        <div>
-                          <div className="whitespace-normal break-words text-sm font-medium text-gray-900">
+                        <div className="max-w-[12rem]">
+                          <div className="whitespace-normal break-words text-sm text-gray-900">
                             {room.title}
                           </div>
                           <div className="mt-0.5 truncate text-xs text-gray-500" title={room.room_name}>
@@ -381,14 +381,14 @@ const RoomList = () => {
                           </div>
                         </div>
                       ) : (
-                        <div className="truncate text-sm font-medium text-gray-900" title={room.room_name}>
+                        <div className="max-w-[12rem] truncate text-sm text-gray-900" title={room.room_name}>
                           {room.room_name}
                         </div>
                       )}
 
                     </td>
                     <td className="px-6 py-4">
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-col items-start gap-1.5 whitespace-nowrap">
                         {getStatusBadge(room.status)}
                         {getSummaryBadge(room.summary_done)}
                       </div>
