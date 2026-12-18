@@ -149,7 +149,7 @@ class PgSummaryRepository:
                 summary = await session.scalar(stmt)
                 return summary, room
         except Exception as e:
-            logger.error(f"Failed to get summary by id: {e}")
+            logger.error(f"Failed to get summary by id for room {room_id}: {e}")
             return None, None
 
     async def get_summary_by_room_name(
@@ -248,7 +248,7 @@ class PgSummaryRepository:
                 return sections
 
         except Exception as e:
-            logger.error(f"Failed to get section summaries by room id: {e}")
+            logger.error(f"Failed to get section summaries by room id {room_id}: {e}")
             return []
 
     async def update_room_summary_data(self, room_id: str, summary_data: dict[str, Any]) -> bool:  # type: ignore[explicit-any]

@@ -69,7 +69,7 @@ def extract_json_from_llm(raw_text: str, room_id: str | None = None) -> dict[str
             logger.warning(f"{room_tag}Markdown code block JSON parse failed, trying next block")
             continue
 
-    logger.error(f"{room_tag}Cannot extract JSON from LLM output")
+    logger.warning(f"{room_tag}Cannot extract JSON from LLM output")
     raise ValueError("No valid JSON found in LLM response")
 
 

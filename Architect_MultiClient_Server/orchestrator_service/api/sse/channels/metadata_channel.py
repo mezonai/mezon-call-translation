@@ -136,7 +136,9 @@ class MetadataChannel:
                 logger.info(f"[Metadata Channel] Saved event to DB: {event_db_id}")
             return event_db_id
         except Exception as e:
-            logger.error(f"[Metadata Channel] Failed to save event to DB: {e}")
+            raw_room = event_data.get("room")
+            room_id = raw_room.get("room_id") if isinstance(raw_room, dict) else None
+            logger.error(f"[Metadata Channel] Failed to save event to DB for room {room_id}: {e}")
             return None
 
     async def push_room_started(self, room_id: str, room_name: str) -> SSEMessage:
@@ -154,7 +156,9 @@ class MetadataChannel:
 
         # Check if any bots are connected
         if not await self.manager.has_active_connections(self.CHANNEL_TYPE, context_key):
-            logger.warning("[Metadata Channel] No active bot connections, room_started event may be lost")
+            logger.warning(
+                f"[Metadata Channel] No active bot connections, room_started event may be lost (room_id={room_id})"
+            )
 
         # Prepare event data
         event_data = self._create_base_event(
@@ -204,7 +208,9 @@ class MetadataChannel:
 
         # Check if any bots are connected
         if not await self.manager.has_active_connections(self.CHANNEL_TYPE, context_key):
-            logger.warning("[Metadata Channel] No active bot connections, room_ended event may be lost")
+            logger.warning(
+                f"[Metadata Channel] No active bot connections, room_ended event may be lost (room_id={room_id})"
+            )
 
         # Prepare metadata
         metadata = {}
@@ -259,7 +265,9 @@ class MetadataChannel:
         context_key = self.CONTEXT_KEY
 
         if not await self.manager.has_active_connections(self.CHANNEL_TYPE, context_key):
-            logger.warning("[Metadata Channel] No active bot connections, room_full_audio_done event may be lost")
+            logger.warning(
+                f"[Metadata Channel] No active bot connections, room_full_audio_done event may be lost (room_id={room_id})"
+            )
 
         event_data = self._create_base_event(
             event_type=MetadataEventType.ROOM_FULL_AUDIO_DONE,
@@ -305,7 +313,9 @@ class MetadataChannel:
 
         # Check if any bots are connected
         if not await self.manager.has_active_connections(self.CHANNEL_TYPE, context_key):
-            logger.warning("[Metadata Channel] No active bot connections, room_record_done event may be lost")
+            logger.warning(
+                f"[Metadata Channel] No active bot connections, room_record_done event may be lost (room_id={room_id})"
+            )
 
         # Prepare event data
         event_data = self._create_base_event(
@@ -358,7 +368,9 @@ class MetadataChannel:
 
         # Check if any bots are connected
         if not await self.manager.has_active_connections(self.CHANNEL_TYPE, context_key):
-            logger.warning("[Metadata Channel] No active bot connections, room_summary_done event may be lost")
+            logger.warning(
+                f"[Metadata Channel] No active bot connections, room_summary_done event may be lost (room_id={room_id})"
+            )
 
         # Prepare event data
         event_data = self._create_base_event(

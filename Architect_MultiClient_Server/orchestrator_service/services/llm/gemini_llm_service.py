@@ -71,7 +71,8 @@ class GeminiLLMService(BaseLLMService):
             retry_delay = _extract_retry_delay_seconds(e.details)
             if retry_delay is not None:
                 e.retry_delay_seconds = retry_delay  # type: ignore[attr-defined]
-                logger.warning(f"Gemini rate-limited (model={model}): server retryDelay={retry_delay}s")
+                room_tag = f"[Room: {room_id}] " if room_id else ""
+                logger.warning(f"{room_tag}Gemini rate-limited (model={model}): server retryDelay={retry_delay}s")
             raise
 
         if response.text is None:

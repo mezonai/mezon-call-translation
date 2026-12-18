@@ -106,7 +106,7 @@ class PgTranscriptRepository:
             async with session_factory() as session:
                 return await session.get(Room, room_id)
         except Exception as e:
-            logger.error(f"Failed to get room by id: {e}")
+            logger.error(f"Failed to get room by id {room_id}: {e}")
             return None
 
     async def create_room_session(self, room_id: str, room_name: str, status: str = "pending") -> bool:
@@ -214,7 +214,7 @@ class PgTranscriptRepository:
                     stmt = stmt.where(Track.status == status)
                 return list((await session.scalars(stmt)).all())
         except Exception as e:
-            logger.error(f"Failed to get tracks by room: {e}")
+            logger.error(f"Failed to get tracks by room {room_id}: {e}")
             return []
 
     async def get_track_counts_by_room_ids(self, room_ids: list[uuid.UUID]) -> dict[uuid.UUID, int] | None:
@@ -313,7 +313,7 @@ class PgTranscriptRepository:
                 return bool(has_access)
 
         except Exception as e:
-            logger.error(f"Failed to check user room access: {e}")
+            logger.error(f"Failed to check user room access (user_id={user_id}, room_id={room_id}): {e}")
             return False
 
     async def list_rooms_by_user(
@@ -390,7 +390,7 @@ class PgTranscriptRepository:
                 await session.commit()
                 return str(uid)
         except Exception as e:
-            logger.error(f"Failed to save event: {e}")
+            logger.error(f"Failed to save event for room {room_uid}: {e}")
             return None
 
     async def get_metadata_event_by_event_id(self, event_id: str) -> MetadataEvent | None:
