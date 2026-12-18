@@ -226,6 +226,14 @@ def average_metadata(segments: list[dict]) -> dict | None:
     }
 
 
+def word_probabilities(words: list[dict]) -> list[dict]:
+    """Whisper's probability for each word of a segment, in text order."""
+    return [
+        {"word": word["text"], "probability": round(float(word["probability"]), 2)}
+        for word in words
+    ]
+
+
 class VadWhisperTranscriber:
     """Coordinates sequential Whisper decoding of packed VAD spans."""
 
@@ -275,9 +283,10 @@ class VadWhisperTranscriber:
         silero_v63_vad.install(self._vad_model_path)
 
     def _transcribe_with_whisper(self, audio: np.ndarray) -> list[dict]:
-        """Decode one waveform into ``{start, end, text, metadata}`` words.
+        """Decode one waveform into ``{start, end, text, probability, metadata}`` words.
 
-        Each word carries the quality metrics of the segment it came from.
+        Each word carries its own probability and the quality metrics of the
+        segment it came from.
         """
         if self._model is None:
             raise RuntimeError("VadWhisperTranscriber is not initialized")
@@ -306,7 +315,13 @@ class VadWhisperTranscriber:
                 "no_speech_prob": decoded.no_speech_prob,
             }
             words.extend(
-                {"start": word.start, "end": word.end, "text": word.word.strip(), "metadata": metadata}
+                {
+                    "start": word.start,
+                    "end": word.end,
+                    "text": word.word.strip(),
+                    "probability": word.probability,
+                    "metadata": metadata,
+                }
                 for word in decoded.words or []
                 if word.word.strip()
             )
@@ -392,7 +407,11 @@ class VadWhisperTranscriber:
                     start=round(child["source_start"] / WHISPER_SAMPLE_RATE, 3),
                     end=round(child["source_end"] / WHISPER_SAMPLE_RATE, 3),
                     text=text,
-                    metadata={**(average_metadata(slot) or {}), "rerun": index in rerun},
+                    metadata={
+                        **(average_metadata(slot) or {}),
+                        "rerun": index in rerun,
+                        "words": word_probabilities(slot),
+                    },
                 )
 
     def shutdown(self) -> None:
