@@ -61,6 +61,7 @@ class LightSummaryService:
                 temperature=self.config.temperature,
                 top_p=self.config.top_p,
                 timeout=self.config.timeout,
+                room_id=room_id,
             )
 
         return await _inner()

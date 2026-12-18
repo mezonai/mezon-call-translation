@@ -124,7 +124,13 @@ class SummaryService:
         )
         async def _inner() -> T:
             return await llm_service.generate(
-                prompt=prompt, response_model=response_model, model=model, temperature=temperature, top_p=top_p, timeout=timeout
+                prompt=prompt,
+                response_model=response_model,
+                model=model,
+                temperature=temperature,
+                top_p=top_p,
+                timeout=timeout,
+                room_id=room_id,
             )
 
         return await _inner()

@@ -80,11 +80,13 @@ class TranscriptionService:
                     status="wait_process",
                 )
                 if not track_result:
-                    logger.warning(f"Failed to save track metadata for recording_id={recording_id}")
+                    logger.warning(
+                        f"Failed to save track metadata for room_id={room_ref_id}, recording_id={recording_id}"
+                    )
 
                 logger.info(f"✅ Track metadata updated: recording_id={recording_id}")
             except Exception as e:
-                logger.warning(f"Failed to update track metadata: {e}")
+                logger.warning(f"Failed to update track metadata for room_id={room_ref_id}, recording_id={recording_id}: {e}")
                 # Continue processing even if metadata update fails
 
             producer = await self._get_producer()
@@ -149,7 +151,7 @@ class TranscriptionService:
         try:
             return await self.pg_repo.create_room_session(room_id=room_id, room_name=room_name)
         except Exception as e:
-            logger.exception(f"✗ Unexpected error starting room: {e}")
+            logger.exception(f"✗ Unexpected error starting room {room_id}: {e}")
             return False
 
 
@@ -174,7 +176,7 @@ class TranscriptionService:
             )
             return result
         except Exception as e:
-            logger.exception(f"Failed to save participant: {e}")
+            logger.exception(f"Failed to save participant {participant_identity} for room {room_id}: {e}")
             return False
 
     async def save_participants_batch(  # type: ignore[explicit-any]
@@ -192,7 +194,7 @@ class TranscriptionService:
                 room_id=room_id, participants=participants
             )
         except Exception as e:
-            logger.exception(f"Failed to save batch participants: {e}")
+            logger.exception(f"Failed to save batch participants for room {room_id}: {e}")
             return False
 
     async def retry_room_transcription(self, room_id: str) -> dict[str, Any]:

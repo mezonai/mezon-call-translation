@@ -202,7 +202,7 @@ async def retry_room_transcription_endpoint(
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except Exception as e:
-        logger.error(f"Failed to retry room transcription: {e}", exc_info=True)
+        logger.error(f"Failed to retry room transcription for room {room_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Internal server error: {e!s}") from e
 
 

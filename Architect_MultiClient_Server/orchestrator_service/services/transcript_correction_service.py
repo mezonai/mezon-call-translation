@@ -75,6 +75,7 @@ class TranscriptCorrectionService:
                 temperature=temperature,
                 top_p=top_p,
                 timeout=timeout,
+                room_id=room_id,
             )
 
         return await _inner()
@@ -228,7 +229,10 @@ class TranscriptCorrectionService:
                     if start_idx <= idx < end_idx:
                         corrected_messages[idx]["content"] = entry.corrected_content
                     else:
-                        logger.warning(f"LLM returned out-of-bounds index {idx} (expected {start_idx}-{end_idx - 1})")
+                        logger.warning(
+                            f"LLM returned out-of-bounds index {idx} for room {room_id} "
+                            f"(expected {start_idx}-{end_idx - 1})"
+                        )
 
                 logger.info(
                     f"Chunk {start_idx}->{end_idx - 1} for room {room_id}: "

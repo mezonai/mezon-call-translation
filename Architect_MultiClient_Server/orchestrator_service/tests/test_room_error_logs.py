@@ -18,11 +18,13 @@ from orchestrator_service.services.redis.redis_save_transcription_service import
 )
 from orchestrator_service.services.summary_service import SummaryService
 from orchestrator_service.services.transcript_correction_service import TranscriptCorrectionService
+from orchestrator_service.utils.llm_utils import extract_json_from_llm
 
 RECORDING_MODULE = "orchestrator_service.services.recording_event_service"
 SAVE_MODULE = "orchestrator_service.services.redis.redis_save_transcription_service"
 SUMMARY_MODULE = "orchestrator_service.services.summary_service"
 CORRECTION_MODULE = "orchestrator_service.services.transcript_correction_service"
+LLM_UTILS_MODULE = "orchestrator_service.utils.llm_utils"
 
 ROOM_ID = str(uuid.uuid4())
 TRACK_ID = "track-1"
@@ -180,6 +182,19 @@ class TranscriptCorrectionLogTest(unittest.IsolatedAsyncioTestCase):
             await service.correct_transcript_for_room(ROOM_ID)
 
         logger.error.assert_not_called()
+
+
+class LlmUtilsLogTest(unittest.TestCase):
+    def test_extract_json_failure_logs_warning_with_room_id(self) -> None:
+        with patch(f"{LLM_UTILS_MODULE}.logger") as logger, self.assertRaises(ValueError):
+            extract_json_from_llm("not valid json at all", room_id=ROOM_ID)
+
+        logger.error.assert_not_called()
+        warning_messages = [call.args[0] for call in logger.warning.call_args_list]
+        self.assertTrue(
+            any(ROOM_ID in msg and "Cannot extract JSON from LLM output" in msg for msg in warning_messages),
+            f"Expected warning containing room_id={ROOM_ID}, got: {warning_messages}",
+        )
 
 
 if __name__ == "__main__":

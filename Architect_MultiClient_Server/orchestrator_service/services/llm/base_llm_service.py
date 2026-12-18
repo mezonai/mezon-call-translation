@@ -26,7 +26,14 @@ class BaseLLMService(ABC):
 
     @abstractmethod
     async def generate(
-        self, prompt: str, response_model: type[T], model: str, temperature: float, top_p: float, timeout: int
+        self,
+        prompt: str,
+        response_model: type[T],
+        model: str,
+        temperature: float,
+        top_p: float,
+        timeout: int,
+        room_id: str | None = None,
     ) -> T:
         """fuction doc"""
         pass
