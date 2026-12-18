@@ -26,6 +26,7 @@ import numpy as np
 from faster_whisper import WhisperModel
 
 from stt_service.constants.constants import WHISPER_SAMPLE_RATE
+from stt_service.service import silero_v63_vad
 from stt_service.service.vad_chunk_alignment import (
     assign_words,
     pack_speech_with_silence,
@@ -236,6 +237,7 @@ class VadWhisperTranscriber:
         cpu_threads: int,
         temperature: list[float] | float,
         language: str | None,
+        vad_model_path: str | Path,
     ) -> None:
         if cpu_threads < 1:
             raise ValueError("cpu_threads must be positive")
@@ -253,6 +255,7 @@ class VadWhisperTranscriber:
         self._cpu_threads = cpu_threads
         self._temperature = temperature
         self._language = language
+        self._vad_model_path = vad_model_path
         self._model: WhisperModel | None = None
 
     def initialize(self) -> None:
@@ -268,11 +271,8 @@ class VadWhisperTranscriber:
                 num_workers=1,
             )
 
-        # Preload the packaged Silero VAD asset during startup, not on the
-        # first recording.
-        from faster_whisper.vad import get_vad_model
-
-        get_vad_model()
+        # Load the Silero v6.3 VAD during startup, not on the first recording.
+        silero_v63_vad.install(self._vad_model_path)
 
     def _transcribe_with_whisper(self, audio: np.ndarray) -> list[dict]:
         """Decode one waveform into ``{start, end, text, metadata}`` words.

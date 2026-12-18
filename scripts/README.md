@@ -19,7 +19,7 @@ Useful options:
 - `--all-kokoro-voices`
 
 The setup script downloads the Kokoro model used by the standalone TTS service
-and the Orchestrator bi-encoder model. It creates `.env` files from each service's template and
+the Orchestrator bi-encoder model and the Silero VAD model used by the STT service. It creates `.env` files from each service's template and
 installs Python dependencies into service-local virtual environments.
 
 ## Models
@@ -29,6 +29,7 @@ Individual downloaders are also available:
 ```bash
 bash scripts/download-kokoro-model.sh
 bash scripts/download-bi-encoder-model.sh
+bash scripts/download-silero-vad-model.sh
 ```
 
 ## systemd

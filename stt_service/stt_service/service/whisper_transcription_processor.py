@@ -165,6 +165,7 @@ class WhisperTranscriptionProcessor:
             # An empty legacy WHISPER_LANGUAGE meant auto-detect; preserve
             # that behaviour while supporting the clearer value "auto".
             language=None if not configured_language or configured_language.lower() == "auto" else configured_language,
+            vad_model_path=self._config.vad.model_path,
         )
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._transcriber.initialize)

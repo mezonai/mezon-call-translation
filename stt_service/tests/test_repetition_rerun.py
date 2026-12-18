@@ -35,7 +35,8 @@ def run(span_seconds: list[tuple[int, int]], decodes: list[list[dict]]):
     spans = [{"start": a * RATE, "end": b * RATE} for a, b in span_seconds]
     prepared = PreparedAudio(audio, spans, pack_speech_with_silence(audio, spans), TranscriptionStats())
     transcriber = VadWhisperTranscriber(
-        model_size="unused", compute_type="int8", cpu_threads=1, temperature=0.0, language="vi"
+        model_size="unused", compute_type="int8", cpu_threads=1, temperature=0.0, language="vi",
+        vad_model_path="unused",
     )
     transcriber._model = MagicMock()
     transcriber._transcribe_with_whisper = MagicMock(side_effect=decodes)

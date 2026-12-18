@@ -48,6 +48,14 @@ class WhisperConfig:
 
 
 @dataclass
+class VadConfig:
+    """Silero VAD v6.3 model file, downloaded by scripts/download-silero-vad-model.sh."""
+    model_path: str = str(
+        Path(__file__).resolve().parents[3] / "models" / "silero-vad" / "silero_vad.onnx"
+    )
+
+
+@dataclass
 class TranscriptConfig:
     """Transcription batching configuration."""
     chunk_size: int = 50  # Number of segments to batch together before sending to Redis.
@@ -117,6 +125,7 @@ class AppConfig:
     """Main application configuration for batch STT."""
     audio: AudioConfig = field(default_factory=AudioConfig)
     whisper: WhisperConfig = field(default_factory=WhisperConfig)
+    vad: VadConfig = field(default_factory=VadConfig)
     transcript: TranscriptConfig = field(default_factory=TranscriptConfig)
     minio: MinIOConfig = field(default_factory=MinIOConfig)
     redis: RedisConfig = field(default_factory=RedisConfig)
@@ -162,6 +171,8 @@ class ConfigManager:
 
         config.whisper.language = os.getenv("WHISPER_LANGUAGE", config.whisper.language)
         
+        config.vad.model_path = os.getenv("STT_VAD_MODEL_PATH", config.vad.model_path)
+
         # Transcription batching
         config.transcript.chunk_size = int(os.getenv("TRANSCRIPT_CHUNK_SIZE", config.transcript.chunk_size))
 

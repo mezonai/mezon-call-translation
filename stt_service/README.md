@@ -19,7 +19,7 @@ orchestrator_service ──XADD transcription:stream──▶ stt_service ──
 
 The pipeline lives in `service/whisper_vad_transcriber.py` (decoding) and `service/vad_chunk_alignment.py` (packing and mapping):
 
-1. **VAD**: Silero VAD (bundled with faster-whisper) splits the recording into speech spans. Each span's start and end become the timestamps of its segment.
+1. **VAD**: Silero VAD v6.3 (`service/silero_v63_vad.py`, threshold 0.5) splits the recording into speech spans. Each span's start and end become the timestamps of its segment.
 2. **Packing**: consecutive spans are packed into chunks of at most 30 s with 0.5 s of silence between them. Each span records its position both in the chunk and in the recording.
 3. **Whisper decode**: one decode per chunk (`faster-whisper`, CPU) with `word_timestamps=True` and `vad_filter=False`. Known Whisper spam phrases (`HALLUCINATION_BLACKLIST`) are removed from the output.
 4. **Mapping**: each word goes to the span holding its midpoint (the nearest span if it falls in the silence). Word timestamps never become output timestamps.
@@ -31,8 +31,9 @@ Unit tests for packing and mapping (numpy only): `python -m unittest discover -s
 
 ### Known limitations
 
-- **Quiet speech is lost.** Speech the VAD does not detect is never transcribed, and a very quiet speaker can lose more than half of their words. Lowering the VAD threshold or amplifying the audio the VAD hears did not help without adding spam lines, so the recording level has to be fixed at the source.
+- **Quiet speech is lost.** Speech the VAD does not detect is never transcribed, and a very quiet speaker lost more than half of their words with the VAD bundled in faster-whisper, and Silero v6.3 recovers most of it. Lowering the VAD threshold or amplifying the audio the VAD hears did not help without adding spam lines, so the recording level has to be fixed at the source.
 - **English inside Vietnamese.** Chunks are decoded with the language forced to Vietnamese, so English passages can come out short or missing. A span that still returns a few words is not decoded again.
+- **More invented lines.** Silero v6.3 hears more quiet speech than the VAD bundled with faster-whisper, and that includes noise. On the dev recordings it added 8 spans: 2 were real (1-2 words) and 6 were sentences Whisper invented, 4 of them stock phrases. The word error rate on the reviewed set dropped from 37.3% to 31.4%.
 - **Spam phrases.** Whisper can invent phrases such as "thanks for watching" on noise. `HALLUCINATION_BLACKLIST` and the orchestrator's filter remove most of them, not all.
 - **Short loops inside long sentences** stay below the `compression_ratio` limit, so the re-decode in step 5 does not catch them.
 - **Not deterministic.** When Whisper falls back to a higher temperature, two runs on the same audio can differ.
@@ -43,6 +44,7 @@ Unit tests for packing and mapping (numpy only): `python -m unittest discover -s
 - Python 3.11+.
 - Install: `python -m venv venv && ./venv/bin/pip install -r requirements.txt`, or use `scripts/setup.sh`, which also creates `.env` and downloads models.
 - Model: Whisper (`WHISPER_MODEL_SIZE`) is downloaded and cached by faster-whisper on first startup. A local CTranslate2 directory also works.
+- VAD model: `bash scripts/download-silero-vad-model.sh` (also run by `scripts/setup.sh`) downloads Silero VAD v6.3 to `models/silero-vad/silero_vad.onnx` and checks its SHA-256. The service does not start without it. Set `STT_VAD_MODEL_PATH` to use another location.
 - Runtime dependencies: Redis and MinIO.
 
 ## Running
@@ -74,6 +76,7 @@ HTTP endpoints (local only, for health checks and monitoring):
 | `WHISPER_COMPUTE_TYPE` | `int8` | CTranslate2 compute type. |
 | `WHISPER_CPU_THREADS` | `8` | CPU threads for Whisper. |
 | `WHISPER_TEMPERATURE` | `0.0` | Single value or comma-separated fallback list, e.g. `0.0, 0.4`. |
+| `STT_VAD_MODEL_PATH` | `<repo-root>/models/silero-vad/silero_vad.onnx` | Silero VAD v6.3 model file. |
 | `TRANSCRIPT_CHUNK_SIZE` | `50` | Segments per `SaveTranscriptionTask` batch. Has no effect on transcription quality. |
 | `SAMPLE_RATE` / `CHANNELS` | `16000` / `1` | Expected capture format (16 kHz mono PCM16). |
 | `MINIO_ENDPOINT` / `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` / `MINIO_BUCKET` / `MINIO_SECURE` | `localhost:9000` / `minioadmin` / `minioadmin123` / `livekit-recordings` / `false` | Where the recordings are stored. |

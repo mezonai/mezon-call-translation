@@ -11,6 +11,7 @@ TTS_SERVICE_DIR="$PROJECT_ROOT/Architect_MultiClient_Server/tts_service"
 MODELS_DIR="$PROJECT_ROOT/models"
 KOKORO_MODEL_DIR="$MODELS_DIR/kokoro_models"
 BI_ENCODER_MODEL_DIR="$MODELS_DIR/bi-encoder-model"
+SILERO_VAD_MODEL_DIR="$MODELS_DIR/silero-vad"
 
 SKIP_MODELS=false
 SKIP_VENV=false
@@ -97,6 +98,8 @@ if [[ "$SKIP_MODELS" == false ]]; then
     bash "${kokoro_args[@]}"
 
     bash "$SCRIPT_DIR/download-bi-encoder-model.sh" --output "$BI_ENCODER_MODEL_DIR"
+
+    bash "$SCRIPT_DIR/download-silero-vad-model.sh" --output "$SILERO_VAD_MODEL_DIR"
 fi
 
 if [[ "$SKIP_ENV" == false ]]; then
@@ -104,6 +107,9 @@ if [[ "$SKIP_ENV" == false ]]; then
     setup_env "$ORCHESTRATOR_DIR"
     setup_env "$TTS_SERVICE_DIR"
 
+    [[ -f "$STT_SERVICE_DIR/.env" ]] && \
+        set_env_value "$STT_SERVICE_DIR/.env" STT_VAD_MODEL_PATH \
+            "$SILERO_VAD_MODEL_DIR/silero_vad.onnx"
     [[ -f "$TTS_SERVICE_DIR/.env" ]] && \
         set_env_value "$TTS_SERVICE_DIR/.env" TTS_MODEL_PATH "$KOKORO_MODEL_DIR"
     [[ -f "$ORCHESTRATOR_DIR/.env" ]] && \
