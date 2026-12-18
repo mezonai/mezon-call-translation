@@ -61,7 +61,7 @@ class PgOutboxRepository:
                 await session.commit()
                 return True
         except Exception as e:
-            logger.error(f"Failed to add summarization outbox task: {e}")
+            logger.error(f"Failed to add summarization outbox task for room {room_id}: {e}")
             return False
 
     async def fetch_pending_outbox_tasks(

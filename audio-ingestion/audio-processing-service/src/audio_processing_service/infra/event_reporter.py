@@ -1,18 +1,13 @@
 """EventReporter: plain HTTP POST to orchestrator, same endpoint/contract
 record-service uses (audio-ingestion PLAN.md D8/D21).
 
-Payload shape matches orchestrator_service/models/recording_event_models.py's
-DerivativeEventRequest exactly. Deliberately thin, unlike record-service's
-HttpEventReporter -- no local durable retry state here, because a failed
-report simply raises and lets RedisDerivativeQueueService's reject()
-retry/DLQ the whole task (audio-ingestion PLAN.md D28 point 3/D7: this
-service is non-critical, retry-on-fail is already provided by the queue,
-no need to duplicate it at the HTTP layer too).
+Reports track derivatives and room audio mix status. HTTP failures propagate
+to the caller; retry decisions belong to the queue.
 """
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal
 
 import httpx
 
@@ -43,6 +38,39 @@ class EventReporter:
             "event": "derivative.failed",
             "recording_id": recording_id,
             "error": error[:500],
+        })
+
+    async def report_room_audio_mix_updated(
+        self,
+        *,
+        room_id: str,
+        job_id: str,
+        status: Literal["processing", "completed", "partial", "failed"],
+        filename: str | None = None,
+        start_ns: str | None = None,
+        duration_sec: float | None = None,
+        unreadable_tracks: list[str] | None = None,
+        skipped_tracks: list[str] | None = None,
+    ) -> None:
+        """Report room audio mix status for one job (job_id = the task's id).
+
+        Orchestrator ignores events whose job_id isn't the room's current job,
+        and anything that would move a finished job backwards.
+
+        unreadable_tracks: with "failed", the tracks that could not be
+        downloaded/read. skipped_tracks: with "partial" after a manual retry
+        with skip_unreadable, the tracks left out of the mix.
+        """
+        await self._post({
+            "event": "room_audio_mix.updated",
+            "room_id": room_id,
+            "job_id": job_id,
+            "status": status,
+            "filename": filename,
+            "start_ns": start_ns,
+            "duration_sec": duration_sec,
+            "unreadable_tracks": unreadable_tracks,
+            "skipped_tracks": skipped_tracks,
         })
 
     async def _post(self, payload: dict) -> None:

@@ -530,7 +530,8 @@ class RedisStreamService(Generic[T]):
                 # Update stats
                 await self._redis.hincrby(self._stats_key, "total_failed", 1)  # type: ignore[misc]
 
-                logger.error(
+                # WARNING: the caller owns the alert, it knows which room/track this was
+                logger.warning(
                     f"Task {task.task_id} moved to dead letter queue after {task.retry_count + 1} attempts: {error}"
                 )
 

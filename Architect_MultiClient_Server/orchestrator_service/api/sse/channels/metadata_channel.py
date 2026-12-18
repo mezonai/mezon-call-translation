@@ -84,7 +84,9 @@ class MetadataChannel:
             )
         )
 
-    def _create_base_event(self, event_type: str, room_id: str, room_name: str, metadata: dict[str, int]) -> SSEMessage:
+    def _create_base_event(
+        self, event_type: str, room_id: str, room_name: str, metadata: dict[str, int] | dict[str, str]
+    ) -> SSEMessage:
         """
         Create base event structure with unified format.
 
@@ -134,7 +136,9 @@ class MetadataChannel:
                 logger.info(f"[Metadata Channel] Saved event to DB: {event_db_id}")
             return event_db_id
         except Exception as e:
-            logger.error(f"[Metadata Channel] Failed to save event to DB: {e}")
+            raw_room = event_data.get("room")
+            room_id = raw_room.get("room_id") if isinstance(raw_room, dict) else None
+            logger.error(f"[Metadata Channel] Failed to save event to DB for room {room_id}: {e}")
             return None
 
     async def push_room_started(self, room_id: str, room_name: str) -> SSEMessage:
@@ -152,7 +156,9 @@ class MetadataChannel:
 
         # Check if any bots are connected
         if not await self.manager.has_active_connections(self.CHANNEL_TYPE, context_key):
-            logger.warning("[Metadata Channel] No active bot connections, room_started event may be lost")
+            logger.warning(
+                f"[Metadata Channel] No active bot connections, room_started event may be lost (room_id={room_id})"
+            )
 
         # Prepare event data
         event_data = self._create_base_event(
@@ -202,7 +208,9 @@ class MetadataChannel:
 
         # Check if any bots are connected
         if not await self.manager.has_active_connections(self.CHANNEL_TYPE, context_key):
-            logger.warning("[Metadata Channel] No active bot connections, room_ended event may be lost")
+            logger.warning(
+                f"[Metadata Channel] No active bot connections, room_ended event may be lost (room_id={room_id})"
+            )
 
         # Prepare metadata
         metadata = {}
@@ -240,6 +248,54 @@ class MetadataChannel:
             "broadcast_to": broadcast_count,
         }
 
+    async def push_room_full_audio_done(self, room_id: str, room_name: str, status: str) -> SSEMessage:
+        """
+        Push room_full_audio_done when a room's full-audio mix job reaches a
+        terminal status (completed / partial / failed).
+
+        Same "bare notice" rule as room_record_done (audio-ingestion PLAN.md
+        D19): only the status, never the file path -- subscribers fetch
+        that through the authenticated GET /rooms/full_audio_info/{room_id}.
+
+        Fired at most once per mix job: RecordingEventService only calls this
+        when PgTranscriptRepository.apply_room_audio_mix_event actually
+        applied a terminal status, and that guard never applies two
+        terminal statuses to the same job.
+        """
+        context_key = self.CONTEXT_KEY
+
+        if not await self.manager.has_active_connections(self.CHANNEL_TYPE, context_key):
+            logger.warning(
+                f"[Metadata Channel] No active bot connections, room_full_audio_done event may be lost (room_id={room_id})"
+            )
+
+        event_data = self._create_base_event(
+            event_type=MetadataEventType.ROOM_FULL_AUDIO_DONE,
+            room_id=room_id,
+            room_name=room_name,
+            metadata={"status": status},
+        )
+
+        broadcast_count = await self.manager.broadcast_message(self.CHANNEL_TYPE, context_key, event_data)
+
+        logger.info(
+            f"[Metadata Channel] Pushed room_full_audio_done event to {broadcast_count} bots "
+            f"(room_id={room_id}, room_name={room_name}, status={status})"
+        )
+
+        await self._save_event_to_db(event_data)
+
+        return {
+            "status": "ok",
+            "event_type": MetadataEventType.ROOM_FULL_AUDIO_DONE,
+            "event_id": event_data["event_id"],
+            "room_id": room_id,
+            "room_name": room_name,
+            "timestamp": event_data["timestamp"],
+            "active_connections": await self.manager.get_connection_count(self.CHANNEL_TYPE, context_key),
+            "broadcast_to": broadcast_count,
+        }
+
     async def push_room_record_done(self, room_id: str, room_name: str) -> SSEMessage:
         """
         Push room_record_done event to all connected bots -- a bare notice,
@@ -249,7 +305,7 @@ class MetadataChannel:
 
         Fired exactly once per room, gated by
         PgTranscriptRepository.check_and_notify_room_recordings_ready()
-        (room finalized AND every track's derivative_status terminal) --
+        (room finalized AND every track has original Ogg metadata or failed) --
         callers must go through that check, this method does not re-check
         anything, it only broadcasts.
         """
@@ -257,7 +313,9 @@ class MetadataChannel:
 
         # Check if any bots are connected
         if not await self.manager.has_active_connections(self.CHANNEL_TYPE, context_key):
-            logger.warning("[Metadata Channel] No active bot connections, room_record_done event may be lost")
+            logger.warning(
+                f"[Metadata Channel] No active bot connections, room_record_done event may be lost (room_id={room_id})"
+            )
 
         # Prepare event data
         event_data = self._create_base_event(
@@ -310,7 +368,9 @@ class MetadataChannel:
 
         # Check if any bots are connected
         if not await self.manager.has_active_connections(self.CHANNEL_TYPE, context_key):
-            logger.warning("[Metadata Channel] No active bot connections, room_summary_done event may be lost")
+            logger.warning(
+                f"[Metadata Channel] No active bot connections, room_summary_done event may be lost (room_id={room_id})"
+            )
 
         # Prepare event data
         event_data = self._create_base_event(

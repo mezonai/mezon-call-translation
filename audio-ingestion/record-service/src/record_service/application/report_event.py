@@ -52,11 +52,16 @@ class ReportEvent:
         session.reported = False
         session.last_report_error = str(last_error) if last_error else "unknown"
         await self._state_repo.save(session)
-        logger.warning(
+        # The reconciler retries this forever. Once it has failed too (third round),
+        # orchestrator is really unreachable and cannot raise the alert itself.
+        level = logging.ERROR if session.report_attempts >= self._policy.max_attempts * 3 else logging.WARNING
+        logger.log(
+            level,
             "Failed to report %s for session %s after %d attempts: %s -- deferring to reconciler",
             event,
             session.session_id,
             self._policy.max_attempts,
             session.last_report_error,
+            extra={"alert_key": "orchestrator_report_failed"},
         )
         return False

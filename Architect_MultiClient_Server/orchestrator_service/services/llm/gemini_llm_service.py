@@ -41,7 +41,14 @@ class GeminiLLMService(BaseLLMService):
         self.client = genai.Client(api_key=config.api_key)
 
     async def generate(
-        self, prompt: str, response_model: type[T], model: str, temperature: float, top_p: float, timeout: int
+        self,
+        prompt: str,
+        response_model: type[T],
+        model: str,
+        temperature: float,
+        top_p: float,
+        timeout: int,
+        room_id: str | None = None,
     ) -> T:
         limiter = get_rate_limiter(model, GEMINI_TOKENS_PER_MINUTE)
         await limiter.acquire(estimate_tokens(prompt))
@@ -64,10 +71,11 @@ class GeminiLLMService(BaseLLMService):
             retry_delay = _extract_retry_delay_seconds(e.details)
             if retry_delay is not None:
                 e.retry_delay_seconds = retry_delay  # type: ignore[attr-defined]
-                logger.warning(f"Gemini rate-limited (model={model}): server retryDelay={retry_delay}s")
+                room_tag = f"[Room: {room_id}] " if room_id else ""
+                logger.warning(f"{room_tag}Gemini rate-limited (model={model}): server retryDelay={retry_delay}s")
             raise
 
         if response.text is None:
             raise ValueError("Empty response text from Gemini API")
-        parsed_json = extract_json_from_llm(response.text)
+        parsed_json = extract_json_from_llm(response.text, room_id=room_id)
         return response_model.model_validate(parsed_json)

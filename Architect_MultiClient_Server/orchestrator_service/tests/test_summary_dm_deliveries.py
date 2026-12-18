@@ -36,8 +36,18 @@ class SummaryDMConfigTest(unittest.TestCase):
                 SummaryDMConfig.from_env()
 
 
-@unittest.skipUnless(os.getenv("SUMMARY_DM_TEST_DATABASE_URL"), "Requires a PostgreSQL test database")
+DATABASE_URL = os.getenv("SUMMARY_DM_TEST_DATABASE_URL")
+
+
+# On CI (CI=true) a missing URL must fail the job instead of skipping silently.
+@unittest.skipUnless(DATABASE_URL or os.getenv("CI"), "Requires a PostgreSQL test database")
 class SummaryDMDeliveryTest(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        if not DATABASE_URL:
+            raise RuntimeError("CI is set but SUMMARY_DM_TEST_DATABASE_URL is not; PostgreSQL tests cannot run")
+
     async def asyncSetUp(self) -> None:
         self.schema = "summary_dm_test_" + uuid.uuid4().hex
         self.engine = create_async_engine(

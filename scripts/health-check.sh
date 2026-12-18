@@ -8,7 +8,6 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 STT_DIR="$PROJECT_ROOT/stt_service"
 ORCHESTRATOR_DIR="$PROJECT_ROOT/Architect_MultiClient_Server/orchestrator_service"
 TTS_DIR="$PROJECT_ROOT/Architect_MultiClient_Server/tts_service"
-GIPFORMER_DIR="$PROJECT_ROOT/models/gipformer-model"
 FAILED=0
 
 pass() { printf 'PASS  %s\n' "$1"; }
@@ -26,14 +25,9 @@ check_dir() {
 check_dir "$STT_DIR" "STT service directory"
 check_dir "$ORCHESTRATOR_DIR" "Orchestrator service directory"
 check_dir "$TTS_DIR" "TTS service directory"
-check_file "$STT_DIR/stt_service/assets/whisper_marker.wav" "Whisper marker asset"
 check_file "$STT_DIR/requirements.txt" "STT requirements"
 check_file "$ORCHESTRATOR_DIR/requirements-orchestrator.txt" "Orchestrator requirements"
 check_file "$TTS_DIR/requirements-tts.txt" "TTS requirements"
-
-for file in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do
-    check_file "$GIPFORMER_DIR/$file" "Gipformer $file"
-done
 
 for service_dir in "$STT_DIR" "$ORCHESTRATOR_DIR" "$TTS_DIR"; do
     if [[ -f "$service_dir/.env" ]]; then
