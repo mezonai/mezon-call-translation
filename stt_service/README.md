@@ -25,7 +25,7 @@ The pipeline lives in `service/whisper_vad_transcriber.py` (decoding) and `servi
 4. **Mapping**: each word goes to the span holding its midpoint (the nearest span if it falls in the silence). Word timestamps never become output timestamps.
 5. **Re-decode**: a span that received no word is decoded again on its own. If a chunk's decode loops (`compression_ratio` above 2.4), all its spans are decoded again; words from a span that still loops are dropped. A one-span chunk is never re-decoded, so if it loops its text is dropped. Every span whose whole text is dropped this way is logged as a warning and counted in `dropped_repetition`.
 
-Each output segment carries `engine: whisper_word_pack_v1`, Whisper's quality metrics, and `rerun`. One "Transcription stats" log line per recording reports the number of Whisper calls, re-decoded spans and spans dropped because their decode looped.
+Each output segment carries `engine: whisper_word_pack_v1`, Whisper's quality metrics, `rerun`, and `words`: one `{"word", "probability"}` per word of the segment's text, in order, with Whisper's word probability rounded to 2 decimals. Word timestamps are not kept, since they are times in the packed chunk. One "Transcription stats" log line per recording reports the number of Whisper calls, re-decoded spans and spans dropped because their decode looped.
 
 Unit tests for packing and mapping (numpy only): `python -m unittest discover -s tests -v`.
 

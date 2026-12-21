@@ -24,9 +24,9 @@ from stt_service.service.whisper_vad_transcriber import (
 RATE = 16_000
 
 
-def word(text: str, at: float, compression: float = 1.0) -> dict:
+def word(text: str, at: float, compression: float = 1.0, probability: float = 0.9) -> dict:
     metadata = {"temperature": 0.0, "avg_logprob": -0.2, "compression_ratio": compression, "no_speech_prob": 0.0}
-    return {"start": at, "end": at + 0.1, "text": text, "metadata": metadata}
+    return {"start": at, "end": at + 0.1, "text": text, "probability": probability, "metadata": metadata}
 
 
 def run(span_seconds: list[tuple[int, int]], decodes: list[list[dict]]):
