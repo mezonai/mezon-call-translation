@@ -8,12 +8,13 @@ from orchestrator_service.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
-def extract_json_from_llm(raw_text: str) -> dict[str, Any]:  # type: ignore[explicit-any]
+def extract_json_from_llm(raw_text: str, room_id: str | None = None) -> dict[str, Any]:  # type: ignore[explicit-any]
     """
     Safely extract JSON payload from OpenAI-compatible chat completion responses.
 
     Args:
         raw_text: Raw API response string
+        room_id: Optional room ID for log context
 
     Returns:
         Extracted JSON dictionary
@@ -22,6 +23,7 @@ def extract_json_from_llm(raw_text: str) -> dict[str, Any]:  # type: ignore[expl
         RuntimeError: If response format is invalid
         ValueError: If no valid JSON found in response
     """
+    room_tag = f"[Room: {room_id}] " if room_id else ""
     raw = raw_text.strip()
     if not raw:
         raise ValueError("Empty LLM output")
@@ -33,7 +35,7 @@ def extract_json_from_llm(raw_text: str) -> dict[str, Any]:  # type: ignore[expl
     try:
         return json.loads(raw, strict=False)  # type: ignore[no-any-return]
     except Exception:
-        logger.warning(f"Direct JSON parse failed, attempting to extract JSON from LLM output: {raw}")
+        logger.warning(f"{room_tag}Direct JSON parse failed, attempting to extract JSON from LLM output: {raw}")
         pass
 
     # 2) Extract balanced JSON object candidates
@@ -55,7 +57,7 @@ def extract_json_from_llm(raw_text: str) -> dict[str, Any]:  # type: ignore[expl
         try:
             return json.loads(candidate, strict=False)  # type: ignore[no-any-return]
         except Exception:
-            logger.warning("Candidate JSON parse failed, trying next candidate")
+            logger.warning(f"{room_tag}Candidate JSON parse failed, trying next candidate")
             continue
 
     # 3) Extract JSON in markdown code blocks
@@ -64,10 +66,10 @@ def extract_json_from_llm(raw_text: str) -> dict[str, Any]:  # type: ignore[expl
         try:
             return json.loads(block, strict=False)  # type: ignore[no-any-return]
         except Exception:
-            logger.warning("Markdown code block JSON parse failed, trying next block")
+            logger.warning(f"{room_tag}Markdown code block JSON parse failed, trying next block")
             continue
 
-    logger.error("Cannot extract JSON from LLM output")
+    logger.warning(f"{room_tag}Cannot extract JSON from LLM output")
     raise ValueError("No valid JSON found in LLM response")
 
 
@@ -87,7 +89,7 @@ def create_retry_logger(
         attempt = retry_state.attempt_number
         attempt_str = f"{attempt}/{max_attempts}" if max_attempts else f"{attempt}"
         room_tag = f"[Room: {room_id}] " if room_id else ""
-        target_logger.error(
+        target_logger.warning(
             f"{room_tag}Retrying {action} (attempt {attempt_str}) in {sleep_sec:.1f}s "
             f"due to {type(exc).__name__}: {exc}"
         )

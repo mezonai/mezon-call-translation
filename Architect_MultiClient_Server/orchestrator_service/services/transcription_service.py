@@ -10,8 +10,10 @@ from orchestrator_service.services.redis.redis_producer_service import (
     RedisProducerService,
     create_producer_service,
 )
+from orchestrator_service.services.room_audio_mix_service import get_room_audio_mix_service
 from orchestrator_service.services.summary_service import get_summary_service
 from orchestrator_service.utils.logger import get_logger
+from orchestrator_service.utils.playable_audio import playable_from_audio_info
 
 logger = get_logger(__name__)
 
@@ -50,13 +52,12 @@ class TranscriptionService:
         source: str = "",
     ) -> bool:
         """
-        Raw capture done (record-service's recording.completed, audio-ingestion
+        Ogg capture done (record-service's recording.completed, audio-ingestion
         PLAN.md D18) -- save track metadata (upserts: the row normally
         already exists from `recording.started`, PLAN.md D26, but this must
         still work standalone in case that event never made it) and kick off
-        Whisper STT via transcription:stream. Does NOT touch room_record_done
-        -- that fires on the separate, later derivative-completion path
-        (D19), not here.
+        Whisper STT via transcription:stream. RecordingEventService separately
+        checks whether the room's original Ogg recordings are all ready.
 
         Replaces the old enqueue(egress_info: Dict) which took a
         Recording event payload dict (audio-ingestion PLAN.md D2: no
@@ -78,14 +79,15 @@ class TranscriptionService:
                         "source": source,
                     },
                     status="wait_process",
-                    derivative_status="pending",
                 )
                 if not track_result:
-                    logger.warning(f"Failed to save track metadata for recording_id={recording_id}")
+                    logger.warning(
+                        f"Failed to save track metadata for room_id={room_ref_id}, recording_id={recording_id}"
+                    )
 
                 logger.info(f"✅ Track metadata updated: recording_id={recording_id}")
             except Exception as e:
-                logger.warning(f"Failed to update track metadata: {e}")
+                logger.warning(f"Failed to update track metadata for room_id={room_ref_id}, recording_id={recording_id}: {e}")
                 # Continue processing even if metadata update fails
 
             producer = await self._get_producer()
@@ -106,7 +108,7 @@ class TranscriptionService:
             return True
 
         except Exception as e:
-            logger.error(f"✗ Redis enqueue failed: {e}")
+            logger.error(f"✗ Redis enqueue failed: room_id={room_ref_id}, track={recording_id}: {e}")
             return False
 
     async def final_room(self, room_name: str, room_id: str) -> bool:
@@ -126,12 +128,10 @@ class TranscriptionService:
             if not updated:
                 return False
 
-            # Second of the two call sites required by D19 -- the other is
-            # RecordingEventService.handle_derivative_event(). Whichever
-            # condition (room finalized vs. last track's derivative done)
-            # is satisfied last is the one that actually fires the event;
-            # the atomic UPDATE guard inside makes this safe to call from both.
+            # Recording completion and room finalization may arrive in either
+            # order; the atomic guard makes this safe to call from both paths.
             if await self.pg_repo.check_and_notify_room_recordings_ready(room_id):
+                await get_room_audio_mix_service().prepare_and_enqueue(room_id)
                 await metadata_channel.push_room_record_done(
                     room_id=str(room_id), room_name=room_name
                 )
@@ -142,7 +142,7 @@ class TranscriptionService:
 
             return True
         except Exception as e:
-            logger.exception("Failed to end room transcription: %s", e)
+            logger.exception("Failed to end room transcription for room %s: %s", room_id, e)
             return False
 
     async def start_room(self, room_id: str, room_name: str) -> bool:
@@ -152,7 +152,7 @@ class TranscriptionService:
         try:
             return await self.pg_repo.create_room_session(room_id=room_id, room_name=room_name)
         except Exception as e:
-            logger.exception(f"✗ Unexpected error starting room: {e}")
+            logger.exception(f"✗ Unexpected error starting room {room_id}: {e}")
             return False
 
 
@@ -177,7 +177,7 @@ class TranscriptionService:
             )
             return result
         except Exception as e:
-            logger.exception(f"Failed to save participant: {e}")
+            logger.exception(f"Failed to save participant {participant_identity} for room {room_id}: {e}")
             return False
 
     async def save_participants_batch(  # type: ignore[explicit-any]
@@ -195,7 +195,7 @@ class TranscriptionService:
                 room_id=room_id, participants=participants
             )
         except Exception as e:
-            logger.exception(f"Failed to save batch participants: {e}")
+            logger.exception(f"Failed to save batch participants for room {room_id}: {e}")
             return False
 
     async def retry_room_transcription(self, room_id: str) -> dict[str, Any]:
@@ -221,10 +221,25 @@ class TranscriptionService:
         enqueued_tracks = []
         for track in valid_tracks:
             audio_info = track.get("audio_info") or {}
+            filename = track["filename"]
+            location = audio_info.get("location", "")
+            # A legacy .pcm capture has no header, and stt_service reads it as
+            # 16 kHz. Some were captured at 24 kHz, which stretches every
+            # timestamp by 1.5, so send the Ogg derivative when there is one.
+            playable = playable_from_audio_info(audio_info)
+            if playable:
+                filename = playable.object_key
+                if playable.bucket:
+                    location = f"s3://{playable.bucket}/{playable.object_key}"
+            elif filename.endswith(".pcm"):
+                logger.warning(
+                    f"Track {track['id']} has no Ogg derivative: transcribing the raw PCM as 16 kHz, "
+                    "timestamps are wrong if it was captured at another rate"
+                )
             task = TranscriptionTask(
                 egress_id=track["id"],
-                filename=track["filename"],
-                location=audio_info.get("location", ""),
+                filename=filename,
+                location=location,
                 duration=str(audio_info.get("duration_sec", "")),
                 started_at=str(audio_info.get("started_at_ns", "")),
                 ended_at=str(audio_info.get("ended_at_ns", "")),
@@ -233,7 +248,7 @@ class TranscriptionService:
             task_id = await producer.enqueue(task)
             enqueued_tracks.append({
                 "track_id": track["id"],
-                "filename": track["filename"],
+                "filename": filename,
                 "participant": track.get("participant_identity"),
                 "task_id": task_id,
             })

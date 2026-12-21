@@ -213,11 +213,9 @@ class RedisSaveTranscriptionService:
         try:
             # Handle failed transcription
             if task.status == "failed":
-                logger.error(
-                    f"❌ Transcription failed for track {task.track_ref_id}, updating track status to 'failed'"
-                )
-
                 success_res = await self._pg_repo.update_track_status(track_ref_id=task.track_ref_id, status="failed")
+                room_ref_id = getattr(success_res.get("track"), "room_ref_id", None)
+                logger.error(f"❌ Transcription failed: room_id={room_ref_id}, track={task.track_ref_id}")
 
                 if success_res and success_res.get("success"):
                     logger.info(
@@ -313,10 +311,17 @@ class RedisSaveTranscriptionService:
             return True
 
         except Exception as e:
-            logger.error(f"❌ Failed to save batch for track {task.track_ref_id}: {e}", exc_info=True)
-
-            # Reject with retry
-            await self._redis_service.reject(task, error=str(e))
+            # Reject with retry; only alert once there are no retries left
+            if await self._redis_service.reject(task, error=str(e)):
+                logger.warning(f"Failed to save batch for track {task.track_ref_id}, will retry: {e}", exc_info=True)
+            else:
+                track = await self._pg_repo.get_track_by_id(task.track_ref_id)
+                room_ref_id = track.room_ref_id if track else None
+                logger.error(
+                    f"❌ Failed to save transcript after all retries: room_id={room_ref_id}, "
+                    f"track={task.track_ref_id}: {e}",
+                    exc_info=True,
+                )
 
             self._local_stats["batches_failed"] += 1
             return False

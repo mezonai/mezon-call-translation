@@ -35,17 +35,24 @@ class AudioConfig:
 
 @dataclass
 class WhisperConfig:
-    """Batch marker-based Whisper configuration.
+    """Batch Whisper configuration.
 
     ``model_size`` is passed directly to faster-whisper as a model name or a
     local directory (e.g. ``large-v3-turbo``, ``/models/whisper``).
     """
     model_size: str = "large-v3-turbo"
-    gipformer_model_path: str = "models/gipformer-model"
     compute_type: str = "int8"  # float16, int8, int8_float16
     cpu_threads: int = 8
     temperature: float | list[float] = 0.0
     language: str = "vi"  # "auto" enables language detection
+
+
+@dataclass
+class VadConfig:
+    """Silero VAD v6.3 model file, downloaded by scripts/download-silero-vad-model.sh."""
+    model_path: str = str(
+        Path(__file__).resolve().parents[3] / "models" / "silero-vad" / "silero_vad.onnx"
+    )
 
 
 @dataclass
@@ -118,6 +125,7 @@ class AppConfig:
     """Main application configuration for batch STT."""
     audio: AudioConfig = field(default_factory=AudioConfig)
     whisper: WhisperConfig = field(default_factory=WhisperConfig)
+    vad: VadConfig = field(default_factory=VadConfig)
     transcript: TranscriptConfig = field(default_factory=TranscriptConfig)
     minio: MinIOConfig = field(default_factory=MinIOConfig)
     redis: RedisConfig = field(default_factory=RedisConfig)
@@ -151,7 +159,6 @@ class ConfigManager:
         
         # Whisper configuration
         config.whisper.model_size = os.getenv("WHISPER_MODEL_SIZE", config.whisper.model_size)
-        config.whisper.gipformer_model_path = os.getenv("WHISPER_GIPFORMER_MODEL_PATH", config.whisper.gipformer_model_path)
         config.whisper.compute_type = os.getenv("WHISPER_COMPUTE_TYPE", config.whisper.compute_type)
         config.whisper.cpu_threads = int(os.getenv("WHISPER_CPU_THREADS", config.whisper.cpu_threads))
 
@@ -164,6 +171,8 @@ class ConfigManager:
 
         config.whisper.language = os.getenv("WHISPER_LANGUAGE", config.whisper.language)
         
+        config.vad.model_path = os.getenv("STT_VAD_MODEL_PATH", config.vad.model_path)
+
         # Transcription batching
         config.transcript.chunk_size = int(os.getenv("TRANSCRIPT_CHUNK_SIZE", config.transcript.chunk_size))
 

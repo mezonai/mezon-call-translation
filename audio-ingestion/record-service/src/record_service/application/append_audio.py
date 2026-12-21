@@ -1,4 +1,4 @@
-"""Use case: feed raw PCM bytes (and/or an agent-side drop count) into a
+"""Use case: feed Ogg bytes (and/or an agent-side drop count) into a
 session's multipart upload buffer, flushing full parts as they fill.
 
 Dumb pass-through by design (PLAN.md D6) -- no decode, no re-encode. The only
@@ -13,6 +13,7 @@ import time
 
 from record_service.application.retry import with_retry
 from record_service.application.session_registry import SessionRegistry
+from record_service.domain.errors import PartUploadError, error_code
 from record_service.domain.models import QualityAnnotation, RecordingSession, UploadedPart
 from record_service.domain.policies import RecordingPolicy
 from record_service.domain.ports import BlobStorage, SessionStateRepository
@@ -33,7 +34,7 @@ class AppendAudio:
         self._state_repo = state_repo
         self._policy = policy
 
-    async def execute(self, session_id: str, pcm: bytes | None, dropped_count: int = 0) -> bool:
+    async def execute(self, session_id: str, ogg: bytes | None, dropped_count: int = 0) -> bool:
         """Returns False if the session is unknown (adapter should stop sending)."""
         active = self._registry.get(session_id)
         if active is None:
@@ -46,12 +47,12 @@ class AppendAudio:
                 session.dropped_frame_count += dropped_count
                 self._maybe_annotate_quality(session)
 
-            if not pcm:
+            if not ogg:
                 return True
 
-            session.raw_bytes_received += len(pcm)
+            session.raw_bytes_received += len(ogg)
             session.frames_received += 1
-            active.buffer.extend(pcm)
+            active.buffer.extend(ogg)
 
             while len(active.buffer) >= self._policy.part_size_bytes:
                 payload = bytes(active.buffer[: self._policy.part_size_bytes])
@@ -88,9 +89,23 @@ class AppendAudio:
                 session.bucket, session.object_key, session.upload_id, part_number, payload
             )
 
-        etag = await with_retry(
-            self._policy.upload_retry, f"upload_part[{session.session_id}#{part_number}]", _do_upload
-        )
+        try:
+            etag = await with_retry(
+                self._policy.upload_retry, f"upload_part[{session.session_id}#{part_number}]", _do_upload
+            )
+        except Exception as exc:  # retries exhausted, this audio is gone
+            code = error_code(exc)
+            logger.error(
+                "Upload failed after all retries, part %d of %s is lost: %s: %r",
+                part_number,
+                session.session_id,
+                code,
+                exc,
+                extra={"alert_key": f"upload_failed:{code}"},
+            )
+            session.mark_upload_failed()
+            await self._state_repo.save(session)  # must survive a crash before finalize
+            raise PartUploadError(f"part {part_number} of {session.session_id}: {code}") from exc
         session.parts.append(UploadedPart(part_number=part_number, etag=etag))
         logger.info(
             "Uploaded part %d (%d bytes) for %s (raw_bytes_received=%d so far)",

@@ -1,0 +1,30 @@
+name: STT service tests
+
+# Warning only: this check is not marked "required" on develop, so a failure
+# shows on the pull request but does not block the merge.
+on:
+  pull_request:
+    branches: [develop, main, "release**"]
+    paths:
+      - "stt_service/**"
+      - ".github/workflows/stt-service-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: stt_service
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # The packing and mapping tests only need numpy, not the ASR models.
+      - name: Install test dependencies
+        run: pip install "numpy>=1.24.0"
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
