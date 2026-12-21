@@ -1,20 +1,16 @@
-// Package audiopipeline Opus-decodes each mic-slot RTP packet once and fans
-// the resulting 16kHz mono PCM out to whichever consumers want it --
-// currently record-service (internal/recordclient, always on when
-// configured) and STT (internal/sttclient, gated by SetSTTEnabled). See
-// audio-ingestion/PLAN.md D3/D5/D12 for why decoding lives here (the agent
-// is the only WebRTC client, so it decodes once and reuses the PCM for both
-// consumers instead of each doing its own Opus decode).
+// Package audiopipeline wraps each mic track's existing Opus RTP payloads in
+// Ogg for record-service. Decoding is retained only to determine each packet's
+// media duration for exact silence padding.
 package audiopipeline
 
 import (
-	"encoding/binary"
+	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/pion/opus"
 	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4/pkg/media/oggwriter"
 
 	"github.com/mezonai/mezon-call-translation/agents/internal/logging"
 	"github.com/mezonai/mezon-call-translation/agents/internal/rtcagent"
@@ -22,9 +18,7 @@ import (
 
 const (
 	// PCMSampleRate/PCMChannels match the old Python agent's AudioConfig
-	// default (SAMPLE_RATE=16000, CHANNELS=1) that record-service and STT
-	// both assume -- exported so cmd/agent can use the same values when
-	// building SessionStart/STT connection params instead of duplicating
+	// default (SAMPLE_RATE=16000, CHANNELS=1) that record-service assumes.
 	// the magic numbers. pion/opus (a pure-Go RFC 6716 decoder, no
 	// libopus/cgo needed) can decode straight to this rate -- no separate
 	// resampling step required.
@@ -34,16 +28,42 @@ const (
 	// Opus packet at 120ms; at 16kHz mono that's 1920 samples.
 	maxSamplesPerPacket = 1920
 	recordSilenceTick   = 100 * time.Millisecond
-	rtpActivityGrace    = 70 * time.Millisecond
-	maxSilenceChunk     = 2 * time.Second
+	rtpActivityGrace    = 200 * time.Millisecond
+	// WebRTC Opus RTP timestamps always use a 48kHz media clock, even though
+	// this pipeline decodes packets to 16kHz PCM before forwarding them.
+	opusRTPClockRate = 48000
+
+	RecordOpusSampleRate    = opusRTPClockRate
+	RecordOpusChannels      = 1
+	maxSilenceFrameRTPTicks = RecordOpusSampleRate / 50  // 20ms
+	minSilenceFrameRTPTicks = RecordOpusSampleRate / 400 // 2.5ms
+
+	// oggOpusPreSkipTicks is the OpusHead pre-skip that pion's oggwriter
+	// hardcodes (3840 samples = 80ms). Decoders discard that many samples at
+	// the start of the stream, so each recording begins with exactly this
+	// much silence; otherwise the first 80ms of real audio would be cut and
+	// the track would play 80ms early relative to started_at_ns.
+	oggOpusPreSkipTicks = 3840
 )
 
-// Sink receives decoded PCM for one track and is closed exactly once, when
-// the track ends (or, for the STT sink, when transcription is disabled
-// mid-track). recordclient.Forwarder and sttclient.Client both implement
-// this directly -- no adapter needed.
+// opusSilence holds a constant mono Opus packet of digital silence for each
+// frame size the padding uses, keyed by duration in 48kHz ticks. Each is a
+// single CELT fullband frame (TOC config 31/30/29/28 = 20/10/5/2.5ms) whose
+// body 0xFF 0xFE decodes to all-zero samples, so silence needs no encoder
+// (and the production agent needs no cgo/libopus). Verified by
+// TestOpusSilencePacketsDecodeToSilence.
+var opusSilence = map[int64][]byte{
+	960: {0xF8, 0xFF, 0xFE}, // 20ms
+	480: {0xF0, 0xFF, 0xFE}, // 10ms
+	240: {0xE8, 0xFF, 0xFE}, // 5ms
+	120: {0xE0, 0xFF, 0xFE}, // 2.5ms
+}
+
+// Sink receives consecutive fragments of a single Ogg object holding exactly
+// one logical Opus stream; concatenating the fragments in order produces the
+// complete file.
 type Sink interface {
-	SendPCM(pcm []byte)
+	SendOgg(ogg []byte)
 	Close()
 }
 
@@ -51,18 +71,14 @@ type Sink interface {
 // loop for one track calls HandlePacket/HandleTrackEnded back-to-back,
 // never concurrently with itself (see rtcagent.PeerAgent's
 // OnAudioPacket/OnTrackEnded doc). decoder/pcmBuf need no lock for that
-// reason. recordTimeline and sttSink are the exceptions because their
-// background padding/transcript-control work runs on different goroutines;
-// each guards its own cross-goroutine state.
+// reason. recordTimeline owns its own lock because its padding work runs on
+// a background goroutine.
 type session struct {
 	info    rtcagent.TrackInfo
 	decoder opus.Decoder
 	pcmBuf  []int16
 
 	record *recordTimeline // nil if recording disabled/failed to start
-
-	mu      sync.Mutex
-	sttSink Sink // nil unless STT is currently enabled for this track
 }
 
 // Bridge owns legacy MID sessions or decoupled participant sessions.
@@ -70,25 +86,21 @@ type Bridge struct {
 	// Decoupled rooms keep participant sinks across slot release/reassignment.
 	// The legacy path below retains its existing track-based lifecycle.
 	participants *participantBridge
-	// newRecordSink/newSTTSink build a fresh Sink for a newly-seen track;
-	// either may be nil to disable that consumer entirely (e.g.
+	// newRecordSink builds a fresh Sink for a newly-seen track. It may be nil
+	// to disable recording entirely (e.g.
 	// newRecordSink is nil if dialing record-service failed at startup).
-	// Returning nil from either means "couldn't start this sink for this
+	// Returning nil means "couldn't start this sink for this
 	// track" (already logged by the factory) -- session creation continues
 	// regardless, best-effort per PLAN.md D5.
 	newRecordSink func(info rtcagent.TrackInfo) Sink
-	newSTTSink    func(info rtcagent.TrackInfo) Sink
-
-	sttEnabled atomic.Bool // mirrors the old Python agent's AgentControlState.transcription_enabled -- starts false, see SetSTTEnabled
 
 	mu       sync.Mutex
 	sessions map[string]*session
 }
 
-func NewBridge(newRecordSink, newSTTSink func(info rtcagent.TrackInfo) Sink) *Bridge {
+func NewBridge(newRecordSink func(info rtcagent.TrackInfo) Sink) *Bridge {
 	return &Bridge{
 		newRecordSink: newRecordSink,
-		newSTTSink:    newSTTSink,
 		sessions:      make(map[string]*session),
 	}
 }
@@ -96,24 +108,86 @@ func NewBridge(newRecordSink, newSTTSink func(info rtcagent.TrackInfo) Sink) *Br
 type recordTimeline struct {
 	mu sync.Mutex
 
-	sink          Sink
-	closed        bool
-	paddingCursor time.Time
-	lastRTPAt     time.Time
+	sink      Sink
+	oggWriter *oggwriter.Writer
+	oggTrack  *oggwriter.Track
+	// ssrc is the fixed SSRC of the single Ogg logical stream. inputSSRC is
+	// the SSRC of the most recent incoming RTP packet; it may change across
+	// SFU bindings without starting a new Ogg stream.
+	ssrc        uint32
+	inputSSRC   uint32
+	closed      bool
+	initialized bool
+	// lastRTPTimestamp is the media timestamp of the first sample in the
+	// previous packet. lastPacketRTPTicks is that packet's duration on the
+	// mandatory 48kHz Opus RTP clock.
+	lastRTPTimestamp   uint32
+	lastPacketRTPTicks uint32
+	// paddedRTPTicksSinceLastRTP counts 48kHz silence ticks already sent by
+	// onTick after the latest real packet. When another packet arrives its
+	// RTP timestamp gives the exact gap, so sendAllOgg only fills the part
+	// not already committed by the ticker.
+	paddedRTPTicksSinceLastRTP int64
+	lastRTPAt                  time.Time
 
 	stop     chan struct{}
 	done     chan struct{}
 	stopOnce sync.Once
 }
 
-func newRecordTimeline(sink Sink) *recordTimeline {
+type oggSinkWriter struct {
+	sink Sink
+}
+
+func (w *oggSinkWriter) Write(data []byte) (int, error) {
+	// Pion owns data after Write returns; the asynchronous forwarder needs an
+	// independent copy.
+	w.sink.SendOgg(append([]byte(nil), data...))
+	return len(data), nil
+}
+
+func newOggLogicalStream(sink Sink, ssrc uint32) (*oggwriter.Writer, *oggwriter.Track, error) {
+	writer, err := oggwriter.NewWriter(
+		&oggSinkWriter{sink: sink},
+		oggwriter.WithSampleRate(RecordOpusSampleRate),
+		oggwriter.WithChannelCount(RecordOpusChannels),
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create Ogg writer: %w", err)
+	}
+	track, err := writer.NewTrack(ssrc)
+	if err != nil {
+		_ = writer.Close()
+		return nil, nil, fmt.Errorf("create Ogg track: %w", err)
+	}
+	return writer, track, nil
+}
+
+func newRecordTimeline(sink Sink, ssrc uint32) (*recordTimeline, error) {
+	writer, track, err := newOggLogicalStream(sink, ssrc)
+	if err != nil {
+		return nil, err
+	}
 	r := &recordTimeline{
-		sink: sink,
-		stop: make(chan struct{}),
-		done: make(chan struct{}),
+		sink:      sink,
+		oggWriter: writer,
+		oggTrack:  track,
+		ssrc:      ssrc,
+		inputSSRC: ssrc,
+		stop:      make(chan struct{}),
+		done:      make(chan struct{}),
+	}
+	if _, err := r.sendSilenceRTPTicksLocked(oggOpusPreSkipTicks); err != nil {
+		return nil, fmt.Errorf("write Ogg pre-skip silence: %w", err)
 	}
 	go r.run()
-	return r
+	return r, nil
+}
+
+type oggStreamTransition struct {
+	oldSSRC uint32
+	newSSRC uint32
+	reason  string
 }
 
 func (r *recordTimeline) run() {
@@ -124,79 +198,162 @@ func (r *recordTimeline) run() {
 	for {
 		select {
 		case now := <-ticker.C:
-			r.onTick(now)
+			if err := r.onTick(now); err != nil {
+				logging.L.Warn("audiopipeline: failed to write Ogg silence", logging.ErrAttrs(err)...)
+			}
 		case <-r.stop:
 			return
 		}
 	}
 }
 
-// sendPCM is the decoupled participant bridge's entry point. This timeline
-// pads from packet arrival time only, so a new binding's unrelated RTP clock
-// needs no special handling here; rtpTimestamp/newBinding are ignored.
-func (r *recordTimeline) sendPCM(pcm []byte, _ uint32, now time.Time, _ bool) {
-	r.sendAllPcm(pcm, now)
-}
-
-func (r *recordTimeline) sendAllPcm(pcm []byte, now time.Time) {
+// sendAllOgg writes the packet's existing Opus payload without re-encoding.
+// A new SFU binding (or SSRC) has an unrelated RTP clock, so the gap across
+// that boundary is measured by arrival time and the RTP reference is reset.
+// The packet still goes into the same Ogg logical stream: oggwriter derives
+// granule positions from each Opus packet's TOC, not from RTP timestamps.
+// Starting a new chained stream instead would make decoders drop each
+// link's 80ms pre-skip of real audio and confuse duration probing.
+func (r *recordTimeline) sendAllOgg(
+	pkt *rtp.Packet,
+	packetRTPTicks uint32,
+	now time.Time,
+	newBinding bool,
+) (*oggStreamTransition, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
-		return
+		return nil, nil
+	}
+	if packetRTPTicks == 0 {
+		return nil, nil
 	}
 
-	if !r.lastRTPAt.IsZero() && now.Sub(r.lastRTPAt) >= rtpActivityGrace {
-		// Keep one grace period uncommitted while no RTP is arriving, then fill
-		// the remainder when speech resumes. The packet's PCM belongs immediately
-		// before now, so stop padding at the beginning of that PCM rather than
-		// padding over it.
-		bytesPerSample := PCMChannels * 2
-		sampleCount := len(pcm) / bytesPerSample
-		packetDuration := time.Duration(int64(sampleCount) * int64(time.Second) / int64(PCMSampleRate))
-		r.padUntilLocked(now.Add(-packetDuration))
+	var transition *oggStreamTransition
+	if r.initialized && (newBinding || pkt.SSRC != r.inputSSRC) {
+		reason := "ssrc_rotation"
+		if newBinding {
+			reason = "binding_change"
+		}
+		transition = &oggStreamTransition{oldSSRC: r.inputSSRC, newSSRC: pkt.SSRC, reason: reason}
+
+		// RTP timestamps cannot be compared across bindings/SSRC domains. Use
+		// arrival time only at this boundary, accounting for the old packet's
+		// duration and any silence the ticker already committed.
+		previousPacketDuration := time.Duration(r.lastPacketRTPTicks) * time.Second / opusRTPClockRate
+		targetTicks := durationToRTPTicks(now.Sub(r.lastRTPAt) - previousPacketDuration)
+		if err := r.padToTargetLocked(targetTicks); err != nil {
+			return transition, fmt.Errorf("pad before binding/SSRC transition: %w", err)
+		}
+		// Forget the old RTP clock; the gap was just filled from arrival time.
+		r.initialized = false
+	}
+	r.inputSSRC = pkt.SSRC
+
+	if r.initialized {
+		endOfLastPacket := r.lastRTPTimestamp + r.lastPacketRTPTicks
+		// Converting the modular uint32 subtraction to int32 gives the usual
+		// RTP serial-number ordering for differences below half the timestamp
+		// space and naturally handles the uint32 wraparound.
+		gapTicks := int32(pkt.Timestamp - endOfLastPacket)
+		if gapTicks >= 0 {
+			remainingSilenceTicks := int64(gapTicks) - r.paddedRTPTicksSinceLastRTP
+			if remainingSilenceTicks > 0 {
+				if _, err := r.sendSilenceRTPTicksLocked(remainingSilenceTicks); err != nil {
+					return transition, err
+				}
+			} else if remainingSilenceTicks < 0 {
+				// The ticker committed farther than the subsequently observed RTP
+				// media gap. An append-only Ogg stream cannot retract those pages;
+				// retain real audio and make the grace-window violation visible.
+				logging.L.Warn("audiopipeline: too much silence padding",
+					"rtp_timestamp", pkt.Timestamp,
+					"end_of_last_packet", endOfLastPacket,
+					"required_silence_rtp_ticks", gapTicks,
+					"already_padded_rtp_ticks", r.paddedRTPTicksSinceLastRTP,
+					"overlap_rtp_ticks", -remainingSilenceTicks)
+			}
+		} else {
+			// Do not turn a late/duplicate timestamp into a huge unsigned gap.
+			// Recording it would also move the media cursor backward and make
+			// the following in-order packet look like a new gap, so omit it from
+			// the recording.
+			logging.L.Warn("audiopipeline: late or overlapping RTP timestamp",
+				"rtp_timestamp", pkt.Timestamp,
+				"end_of_last_packet", endOfLastPacket,
+				"overlap_rtp_ticks", -int64(gapTicks))
+			return transition, nil
+		}
 	}
 
-	r.sink.SendPCM(pcm)
+	// The Ogg track accepts exactly one SSRC; Opus payloads don't depend on it.
+	out := *pkt
+	out.SSRC = r.ssrc
+	if err := r.oggTrack.WriteRTP(&out); err != nil {
+		return transition, fmt.Errorf("mux real RTP packet: %w", err)
+	}
+	r.initialized = true
+	r.lastRTPTimestamp = pkt.Timestamp
+	r.lastPacketRTPTicks = packetRTPTicks
 	r.lastRTPAt = now
-	// Real RTP always wins over synthetic silence. Moving the cursor keeps
-	// the ticker from padding over audio that has actually arrived.
-	r.paddingCursor = now
+	r.paddedRTPTicksSinceLastRTP = 0
+	return transition, nil
 }
 
-func (r *recordTimeline) onTick(now time.Time) {
+func (r *recordTimeline) onTick(now time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed || r.paddingCursor.IsZero() || r.lastRTPAt.IsZero() {
-		return
+	if r.closed || !r.initialized || r.lastRTPAt.IsZero() {
+		return nil
 	}
-	if now.Sub(r.lastRTPAt) < rtpActivityGrace {
-		return
+	elapsed := now.Sub(r.lastRTPAt)
+	if elapsed < rtpActivityGrace {
+		return nil
 	}
 
 	// Keep the most recent grace period uncommitted. If a delayed RTP packet
-	// arrives inside that window it is forwarded normally without synthetic
-	// silence having already occupied the same part of the recording.
-	r.padUntilLocked(now.Add(-rtpActivityGrace))
+	// arrives inside that window it is forwarded normally. The next RTP media
+	// timestamp reconciles this provisional wall-clock padding exactly.
+	return r.padToTargetLocked(durationToRTPTicks(elapsed - rtpActivityGrace))
 }
 
-func (r *recordTimeline) padUntilLocked(until time.Time) {
-	if r.paddingCursor.IsZero() || !until.After(r.paddingCursor) {
-		return
+func durationToRTPTicks(duration time.Duration) int64 {
+	if duration <= 0 {
+		return 0
 	}
+	return duration.Nanoseconds() * int64(opusRTPClockRate) / int64(time.Second)
+}
 
-	for gap := until.Sub(r.paddingCursor); gap > 0; gap = until.Sub(r.paddingCursor) {
-		chunkDuration := gap
-		if chunkDuration > maxSilenceChunk {
-			chunkDuration = maxSilenceChunk
-		}
-		sampleCount := int(chunkDuration.Nanoseconds() * int64(PCMSampleRate) / int64(time.Second))
-		if sampleCount <= 0 {
-			return
-		}
-		r.sink.SendPCM(make([]byte, sampleCount*PCMChannels*2))
-		represented := time.Duration(int64(sampleCount) * int64(time.Second) / int64(PCMSampleRate))
-		r.paddingCursor = r.paddingCursor.Add(represented)
+func (r *recordTimeline) padToTargetLocked(targetTicks int64) error {
+	ticksToSend := targetTicks - r.paddedRTPTicksSinceLastRTP
+	if ticksToSend <= 0 {
+		return nil
 	}
+	written, err := r.sendSilenceRTPTicksLocked(ticksToSend)
+	r.paddedRTPTicksSinceLastRTP += written
+	return err
+}
+
+func (r *recordTimeline) sendSilenceRTPTicksLocked(ticks int64) (int64, error) {
+	var written int64
+	for ticks >= minSilenceFrameRTPTicks {
+		frameTicks := int64(maxSilenceFrameRTPTicks)
+		for frameTicks > ticks {
+			frameTicks /= 2
+		}
+		if frameTicks < minSilenceFrameRTPTicks {
+			break
+		}
+		if err := r.oggTrack.WriteRTP(&rtp.Packet{
+			Header:  rtp.Header{SSRC: r.ssrc},
+			Payload: opusSilence[frameTicks],
+		}); err != nil {
+			return written, fmt.Errorf("mux Ogg silence: %w", err)
+		}
+		ticks -= frameTicks
+		written += frameTicks
+	}
+	return written, nil
 }
 
 func (r *recordTimeline) close(now time.Time) {
@@ -210,8 +367,15 @@ func (r *recordTimeline) close(now time.Time) {
 		r.mu.Unlock()
 		return
 	}
-	if !r.lastRTPAt.IsZero() && now.Sub(r.lastRTPAt) >= rtpActivityGrace {
-		r.padUntilLocked(now)
+	if r.initialized && !r.lastRTPAt.IsZero() {
+		// The last packet itself covers lastPacketRTPTicks after lastRTPAt.
+		tail := durationToRTPTicks(now.Sub(r.lastRTPAt)) - int64(r.lastPacketRTPTicks)
+		if err := r.padToTargetLocked(tail); err != nil {
+			logging.L.Warn("audiopipeline: failed to finalize Ogg silence", logging.ErrAttrs(err)...)
+		}
+	}
+	if err := r.oggWriter.Close(); err != nil {
+		logging.L.Warn("audiopipeline: failed to finalize Ogg stream", logging.ErrAttrs(err)...)
 	}
 	r.closed = true
 	sink := r.sink
@@ -221,16 +385,15 @@ func (r *recordTimeline) close(now time.Time) {
 	sink.Close()
 }
 
-// HandlePacket decodes one Opus RTP packet and fans the PCM out to whatever
-// sinks this track has. Starts a new session (decoder + record-service
-// sink, and an STT sink if currently enabled) on the first packet for a
+// HandlePacket wraps one Opus RTP packet into the recording's Ogg stream.
+// It starts a new session (decoder + record-service sink) on the first packet for a
 // given mid in legacy mode, or participant in decoupled mode.
 func (b *Bridge) HandlePacket(info rtcagent.TrackInfo, pkt *rtp.Packet) {
 	if b.participants != nil {
 		b.participants.handlePacket(info, pkt)
 		return
 	}
-	s := b.sessionFor(info)
+	s := b.sessionFor(info, pkt.SSRC)
 	if s == nil {
 		return
 	}
@@ -241,16 +404,19 @@ func (b *Bridge) HandlePacket(info rtcagent.TrackInfo, pkt *rtp.Packet) {
 			append(logging.ErrAttrs(err), "mid", info.Mid, "user_id", info.UserID)...)
 		return
 	}
-	pcm := int16ToLEBytes(s.pcmBuf[:n])
-
 	if s.record != nil {
-		s.record.sendAllPcm(pcm, time.Now())
-	}
-	s.mu.Lock()
-	stt := s.sttSink
-	s.mu.Unlock()
-	if stt != nil {
-		stt.SendPCM(pcm)
+		packetRTPTicks := uint32(uint64(n) * opusRTPClockRate / PCMSampleRate)
+		transition, recordErr := s.record.sendAllOgg(pkt, packetRTPTicks, time.Now(), false)
+		if transition != nil {
+			logging.L.Info("audiopipeline: RTP binding/SSRC changed, continuing Ogg stream",
+				"mid", info.Mid, "user_id", info.UserID,
+				"old_ssrc", transition.oldSSRC, "new_ssrc", transition.newSSRC,
+				"reason", transition.reason)
+		}
+		if recordErr != nil {
+			logging.L.Warn("audiopipeline: failed to mux recording packet",
+				append(logging.ErrAttrs(recordErr), "mid", info.Mid, "user_id", info.UserID)...)
+		}
 	}
 }
 
@@ -286,84 +452,9 @@ func (b *Bridge) finalizeSession(s *session) {
 	if s.record != nil {
 		s.record.close(time.Now())
 	}
-	s.mu.Lock()
-	stt := s.sttSink
-	s.sttSink = nil
-	s.mu.Unlock()
-	if stt != nil {
-		stt.Close()
-	}
 }
 
-// SetSTTEnabled turns STT on/off for every currently-active track (and, via
-// sttEnabled, for tracks that start after this call). Wire to the
-// `transcript_control` SSE request handler (orchestratorclient). Ported
-// behavior from the old Python agent's AgentControlState +
-// start/stop_transcription_for_all: disabled by default, and toggling
-// affects tracks already flowing, not just future ones.
-func (b *Bridge) SetSTTEnabled(enabled bool) {
-	if b.participants != nil {
-		b.participants.setSTTEnabled(enabled)
-		return
-	}
-	b.sttEnabled.Store(enabled)
-
-	b.mu.Lock()
-	sessions := make([]*session, 0, len(b.sessions))
-	for _, s := range b.sessions {
-		sessions = append(sessions, s)
-	}
-	b.mu.Unlock()
-
-	for _, s := range sessions {
-		b.applySTTEnabled(s, enabled)
-	}
-
-	logging.L.Info("audiopipeline: stt enabled changed", "enabled", enabled, "affected_tracks", len(sessions))
-}
-
-func (b *Bridge) applySTTEnabled(s *session, enabled bool) {
-	if !enabled {
-		s.mu.Lock()
-		sink := s.sttSink
-		s.sttSink = nil
-		s.mu.Unlock()
-		if sink != nil {
-			sink.Close()
-		}
-		return
-	}
-
-	if b.newSTTSink == nil {
-		return
-	}
-	s.mu.Lock()
-	already := s.sttSink != nil
-	s.mu.Unlock()
-	if already {
-		return
-	}
-
-	sink := b.newSTTSink(s.info) // built outside the lock: may dial a WS connection
-	if sink == nil {
-		return
-	}
-
-	s.mu.Lock()
-	if s.sttSink == nil {
-		s.sttSink = sink
-	} else {
-		// Lost a race with a concurrent enabler (sessionFor for a track
-		// that just started, or another SetSTTEnabled call) -- discard the
-		// duplicate rather than leak/overwrite an in-use sink.
-		s.mu.Unlock()
-		sink.Close()
-		return
-	}
-	s.mu.Unlock()
-}
-
-func (b *Bridge) sessionFor(info rtcagent.TrackInfo) *session {
+func (b *Bridge) sessionFor(info rtcagent.TrackInfo, ssrc uint32) *session {
 	b.mu.Lock()
 	if s, ok := b.sessions[info.Mid]; ok {
 		if s.info.PeerID == info.PeerID && s.info.BindingRevision == info.BindingRevision {
@@ -401,26 +492,21 @@ func (b *Bridge) sessionFor(info rtcagent.TrackInfo) *session {
 
 	if b.newRecordSink != nil {
 		if sink := b.newRecordSink(info); sink != nil {
-			s.record = newRecordTimeline(sink)
+			record, recordErr := newRecordTimeline(sink, ssrc)
+			if recordErr != nil {
+				sink.Close()
+				logging.L.Error("audiopipeline: failed to create Ogg recording stream",
+					append(logging.ErrAttrs(recordErr), "mid", info.Mid, "user_id", info.UserID)...)
+			} else {
+				s.record = record
+			}
 		}
 	}
-	if b.sttEnabled.Load() && b.newSTTSink != nil {
-		s.sttSink = b.newSTTSink(info)
-	}
-
 	b.mu.Lock()
 	b.sessions[info.Mid] = s
 	b.mu.Unlock()
 
 	logging.L.Info("audiopipeline: started session", "mid", info.Mid, "user_id", info.UserID, "peer_id", info.PeerID,
-		"recording", s.record != nil, "stt", s.sttSink != nil)
+		"recording", s.record != nil)
 	return s
-}
-
-func int16ToLEBytes(samples []int16) []byte {
-	out := make([]byte, len(samples)*2)
-	for i, v := range samples {
-		binary.LittleEndian.PutUint16(out[i*2:], uint16(v))
-	}
-	return out
 }

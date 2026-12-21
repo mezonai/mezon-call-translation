@@ -75,6 +75,7 @@ class TranscriptCorrectionService:
                 temperature=temperature,
                 top_p=top_p,
                 timeout=timeout,
+                room_id=room_id,
             )
 
         return await _inner()
@@ -228,7 +229,10 @@ class TranscriptCorrectionService:
                     if start_idx <= idx < end_idx:
                         corrected_messages[idx]["content"] = entry.corrected_content
                     else:
-                        logger.warning(f"LLM returned out-of-bounds index {idx} (expected {start_idx}-{end_idx - 1})")
+                        logger.warning(
+                            f"LLM returned out-of-bounds index {idx} for room {room_id} "
+                            f"(expected {start_idx}-{end_idx - 1})"
+                        )
 
                 logger.info(
                     f"Chunk {start_idx}->{end_idx - 1} for room {room_id}: "
@@ -236,7 +240,7 @@ class TranscriptCorrectionService:
                 )
 
             except Exception as e:
-                logger.error(f"Failed to correct chunk {start_idx}->{end_idx - 1} for room {room_id}: {e}")
+                logger.warning(f"Failed to correct chunk {start_idx}->{end_idx - 1} for room {room_id}: {e}")
                 raise
 
             # ── Flush progress after each successful chunk ──────────────
@@ -249,7 +253,7 @@ class TranscriptCorrectionService:
                 room_id, corrected_messages, chunk_progress,
             )
             if not flushed:
-                logger.error(f"Failed to flush progress at chunk {start_idx}->{end_idx - 1} for room {room_id}")
+                logger.warning(f"Failed to flush progress at chunk {start_idx}->{end_idx - 1} for room {room_id}")
                 raise RuntimeError(f"DB flush failed at chunk ending idx {end_idx - 1}")
 
             logger.info(f"✅ Flushed chunk {start_idx}->{end_idx - 1} for room {room_id}")

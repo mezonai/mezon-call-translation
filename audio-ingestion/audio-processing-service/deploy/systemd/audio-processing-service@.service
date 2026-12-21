@@ -1,5 +1,5 @@
 [Unit]
-Description=audio-processing-service instance %i (audio-ingestion derivative transcode, PLAN.md D14/D28)
+Description=audio-processing-service instance %i (full-room audio mix; legacy derivative consumer idle)
 Documentation=file:///opt/audio-processing-service/README.md
 After=network-online.target
 Wants=network-online.target
@@ -44,7 +44,7 @@ RestartSec=5s
 # native subprocess so it isn't GIL-bound, but the consumer loop driving it
 # still is). PLACEHOLDERS, NOT MEASURED -- no benchmark script exists yet
 # for this service (unlike record-service's scripts/benchmark_concurrency.py),
-# tune after observing real transcode CPU/duration in dev/prod.
+# tune after observing real room-mix CPU/duration in dev/prod.
 CPUQuota=100%
 MemoryMax=512M
 MemoryHigh=384M

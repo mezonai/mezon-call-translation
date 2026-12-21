@@ -12,6 +12,32 @@ from orchestrator_service.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+# Identity prefix of the LiveKit Egress recorder bot; it is not a real participant.
+EGRESS_IDENTITY_PREFIX = "EG_"
+
+
+def is_egress_identity(participant_identity: str | None) -> bool:
+    return bool(participant_identity) and str(participant_identity).startswith(EGRESS_IDENTITY_PREFIX)
+
+
+def count_participants(participants: object) -> int:
+    """Number of unique real participants in a room's `participants` JSONB value.
+
+    Skips entries without an identity and egress bots (EG_...). Anything that is
+    not a list (e.g. NULL) counts as 0.
+    """
+    if not isinstance(participants, list):
+        return 0
+
+    identities = {
+        str(identity)
+        for p in participants
+        if isinstance(p, dict)
+        and (identity := p.get("participant_identity"))
+        and not is_egress_identity(identity)
+    }
+    return len(identities)
+
 
 def parse_participant_identity(participant_identity: str) -> str:
     """
@@ -62,6 +88,35 @@ def decode_aliases(text: str, username_to_id: dict[str, str]) -> str:
     for alias, real_id in sorted(username_to_id.items(), key=lambda x: len(x[0]), reverse=True):
         text = text.replace(alias, real_id)
     return text
+
+TITLE_MAX_LENGTH = 120
+
+
+def sanitize_title(title: str | None, id_to_username: dict[str, str] | None = None) -> str | None:
+    try:
+        if not title:
+            return None
+
+        mapping = id_to_username or {}
+
+        def _replace_bracket(match: re.Match[str]) -> str:
+            inner = match.group(1).strip()
+            return mapping.get(inner, inner)
+
+        cleaned = re.sub(r"\[([^\]]*)\]", _replace_bracket, title)
+        cleaned = " ".join(cleaned.split())
+
+        if len(cleaned) > TITLE_MAX_LENGTH:
+            cut = cleaned[:TITLE_MAX_LENGTH]
+            if " " in cut:
+                cut = cut.rsplit(" ", 1)[0]
+            cleaned = cut.rstrip(" ,.;:-") + "\u2026"
+
+        return cleaned or None
+    except Exception:
+        logger.warning("Failed to sanitize room title, dropping it", exc_info=True)
+        return None
+
 
 def sanitize_and_decode_list(items: list[str], username_to_id: dict[str, str], require_brackets: bool = False) -> list[str]:
     if not items:

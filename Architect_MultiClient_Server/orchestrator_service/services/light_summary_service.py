@@ -61,6 +61,7 @@ class LightSummaryService:
                 temperature=self.config.temperature,
                 top_p=self.config.top_p,
                 timeout=self.config.timeout,
+                room_id=room_id,
             )
 
         return await _inner()
@@ -107,7 +108,7 @@ class LightSummaryService:
                 )
 
                 if resume_idx is None:
-                    logger.error(
+                    logger.warning(
                         f"Resume failed for room_id={room_id}: no message timestamp matches "
                         f"last_section.end_time={last_section.end_time!r}. Restarting from section 1 "
                         f"instead of a silent partial resume."
@@ -158,7 +159,7 @@ class LightSummaryService:
                         summary_result.detail = sanitize_and_decode_list(summary_result.detail, {}, require_brackets=False)
 
                 except Exception as api_err:
-                    logger.error(
+                    logger.warning(
                         f"LLM Error after all retries at start_idx={start_idx} room={room_id}. "
                         f"Error type={type(api_err).__name__}, detail={api_err!r}"
                     )
@@ -181,7 +182,7 @@ class LightSummaryService:
             if not summary_result or (
                 summary_result.end_message_time is None and candidate_end_idx < len(working_messages)
             ):
-                logger.error(f"Cannot find completed topic from start_idx={start_idx}")
+                logger.warning(f"Cannot find completed topic from start_idx={start_idx} room={room_id}")
                 raise TopicCompletionNotFoundError(f"Cannot find completed topic from start_idx={start_idx}")
 
             if candidate_end_idx == len(working_messages):

@@ -1,7 +1,7 @@
 """
 Recording Event Service - handles events posted by record-service
-(recording.started/recording.completed/recording.failed) and, from Phase 5,
-audio-processing-service (derivative.completed/derivative.failed).
+(recording.started/recording.completed/recording.failed) and saves the room
+audio mix status reported by audio-processing-service.
 
 See audio-ingestion/PLAN.md D18/D19/D26. Deliberately not shaped like the old
 Egress event flow it replaces (PLAN.md D2) -- this is
@@ -10,25 +10,19 @@ the new, clean entrypoint.
 
 import uuid
 
+from fastapi import HTTPException
+
 from orchestrator_service.api.sse_metadata_api import metadata_channel
 from orchestrator_service.models.recording_event_models import (
-    DerivativeEventRequest,
     RecordingEventRequest,
     RecordingEventResponse,
-    TtsTranscriptEventRequest,
+    RoomAudioMixEventRequest,
 )
-from orchestrator_service.services.audio_derivative_service import get_audio_derivative_service
-from orchestrator_service.services.postgresql.models import Track
 from orchestrator_service.services.postgresql.pg_track_repository import PgTrackRepository
 from orchestrator_service.services.postgresql.pg_transcript_repository import PgTranscriptRepository
+from orchestrator_service.services.room_audio_mix_service import get_room_audio_mix_service
 from orchestrator_service.services.room_registry import get_room_registry
 from orchestrator_service.services.transcription_service import TranscriptionService
-from orchestrator_service.utils.constants import (
-    AGENT_TTS_TRACK_ID,
-    TTS_COMPLETED_EVENT,
-    TTS_TRANSCRIPT_EVENT,
-    make_track_ref_id,
-)
 from orchestrator_service.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -39,7 +33,18 @@ class RecordingEventService:
         self.pg_repo = PgTranscriptRepository()
         self.track_repo = PgTrackRepository()
         self.transcription_service = TranscriptionService()
-        self.audio_derivative_service = get_audio_derivative_service()
+
+    async def _notify_recordings_ready(self, room_ref_id: str) -> None:
+        if await self.pg_repo.check_and_notify_room_recordings_ready(room_ref_id):
+            # Same order as TranscriptionService.final_room: enqueue the
+            # full-room mix first -- prepare_and_enqueue never raises, so it
+            # can't block the notice below -- then push room_record_done.
+            await get_room_audio_mix_service().prepare_and_enqueue(room_ref_id)
+            room = await self.pg_repo.get_room_by_id(room_ref_id)
+            if room:
+                await metadata_channel.push_room_record_done(
+                    room_id=room_ref_id, room_name=room.room_name or ""
+                )
 
     async def _resolve_room_ref_id(self, raw_room_id: str) -> str | None:
         """record-service sends whatever the agent gave it as room_id
@@ -93,6 +98,14 @@ class RecordingEventService:
             return RecordingEventResponse(received=True, action="recording_started")
 
         if payload.event == "recording.completed":
+            # record-service lost part of the audio but still had enough to complete the file
+            if any(a.reason == "upload_failed" for a in payload.quality_annotations):
+                logger.error(
+                    f"❌ Recording truncated, some audio was not stored: room_id={room_ref_id}, "
+                    f"recording_id={payload.recording_id}, participant_identity={payload.participant_identity}, "
+                    f"raw_bytes_received={payload.raw_bytes_received}",
+                    extra={"alert_key": f"recording_truncated:{room_ref_id}"},
+                )
             await self.transcription_service.handle_recording_completed(
                 recording_id=payload.recording_id,
                 track_id=payload.track_id,
@@ -114,138 +127,97 @@ class RecordingEventService:
                 started_at=str(round(payload.started_at * 1_000_000_000)),
                 ended_at=str(round((payload.ended_at or payload.started_at) * 1_000_000_000)),
                 source=payload.source,
-                # The agent's own TTS track (PLAN.md D3x): text is already
-                # known, transcribing its own synthesized voice back into
-                # text via Whisper would be redundant -- and wrong, since
-                # Whisper's feature extractor is fixed at 16kHz vs TTS's
-                # 24kHz capture. The agent reports segments directly via
-                # tts.transcript/.completed instead (handle_tts_transcript_event below).
-                skip_stt=(payload.track_id == AGENT_TTS_TRACK_ID),
             )
-            await self.audio_derivative_service.enqueue(
-                track_id=payload.recording_id,
-                room_id=room_ref_id,
-                bucket=payload.bucket,
-                object_key=payload.object_key,
-                sample_rate=payload.sample_rate,
-                channels=payload.channels,
-            )
+            await self._notify_recordings_ready(room_ref_id)
             return RecordingEventResponse(received=True, action="recording_completed")
 
         if payload.event == "recording.failed":
+            # No bytes received means nothing was lost, e.g. someone joined and left at once
+            log_failure = logger.error if payload.raw_bytes_received > 0 else logger.warning
+            log_failure(
+                f"❌ Recording failed: room_id={room_ref_id}, recording_id={payload.recording_id}, "
+                f"participant_identity={payload.participant_identity}, "
+                f"raw_bytes_received={payload.raw_bytes_received}",
+                extra={"alert_key": f"recording_failed:{room_ref_id}"},
+            )
             await self.track_repo.save_track_metadata(
                 record_id=payload.recording_id,
                 track_id=payload.track_id,
                 room_ref_id=room_ref_id,
                 participant_identity=payload.participant_identity,
                 status="failed",
-                derivative_status="failed",  # nothing to transcode from a failed capture
                 error="record-service reported recording.failed",
             )
-            # Sets a terminal derivative_status directly (unlike
-            # recording.completed, there's no derivative job to wait on) --
-            # so this can just as well be the track that satisfies D19's
-            # room-ready condition. Same call site pattern as
-            # handle_derivative_event below.
-            if room_ref_id and await self.pg_repo.check_and_notify_room_recordings_ready(room_ref_id):
-                room = await self.pg_repo.get_room_by_id(room_ref_id)
-                if room:
-                    await metadata_channel.push_room_record_done(
-                        room_id=room_ref_id, room_name=room.room_name or ""
-                    )
+            await self._notify_recordings_ready(room_ref_id)
             return RecordingEventResponse(received=True, action="recording_failed")
 
         logger.warning(f"Unknown recording event type: {payload.event}") # type: ignore[unreachable]
         return RecordingEventResponse(received=True, action="ignored")
 
-    async def handle_derivative_event(self, payload: DerivativeEventRequest) -> RecordingEventResponse:
-        track = await self.pg_repo.get_track_by_id(payload.recording_id)
-        if not track:
-            logger.error(f"Unknown track for derivative event: {payload.recording_id}")
-            return RecordingEventResponse(received=True, action="track_not_found")
+    async def handle_room_audio_mix_event(self, payload: RoomAudioMixEventRequest) -> RecordingEventResponse:
+        """Worker-reported full-room mix status, guarded by job_id.
 
-        if payload.event not in ("derivative.completed", "derivative.failed"):
-            logger.warning(f"Unknown derivative event type: {payload.event}")
-            return RecordingEventResponse(received=True, action="ignored")
-
-        derivative_status = "completed" if payload.event == "derivative.completed" else "failed"
-        await self.track_repo.update_track_derivative(
-            record_id=payload.recording_id,
-            derivative_status=derivative_status,
-            derivative_error=payload.error if payload.event == "derivative.failed" else None,
-            derivative_object_key=payload.object_key if payload.event == "derivative.completed" else None,
-        )
-
-        # First of the two call sites required by D19 -- the other is
-        # TranscriptionService.final_room(). Either the room finalizes last
-        # (this call catches it) or this track's derivative finishes last
-        # (this call catches it); the atomic UPDATE guard makes it safe to
-        # check from both without double-firing.
-        room_ref_id: str | None = str(track.room_ref_id) if track.room_ref_id else None
-        if room_ref_id and await self.pg_repo.check_and_notify_room_recordings_ready(room_ref_id):
-            room = await self.pg_repo.get_room_by_id(room_ref_id)
-            if room:
-                await metadata_channel.push_room_record_done(
-                    room_id=str(room_ref_id), room_name=room.room_name or ""
-                )
-
-        return RecordingEventResponse(received=True, action=f"derivative_{derivative_status}")
-
-    async def handle_tts_transcript_event(self, payload: TtsTranscriptEventRequest) -> RecordingEventResponse:
-        """Agent-reported transcript for its own TTS track (PLAN.md D3x) --
-        no Whisper job runs for this track (skip_stt above), so this is the
-        only source for both its transcript segments and its terminal
-        status. Mirrors redis_save_transcription_service.py's
-        _process_save_task handling of "pending w/ segments" and "completed"
-        exactly, so this track flows through check_and_complete_room /
-        generate_summary identically to a Whisper-transcribed one."""
-        track_ref_id = make_track_ref_id(payload.room_id, payload.track_id)
-
-        if payload.event == TTS_TRANSCRIPT_EVENT:
-            if not payload.text or payload.start is None or payload.end is None:
-                logger.warning(f"tts.transcript missing text/start/end for {track_ref_id}, skipping")
-                return RecordingEventResponse(received=True, action="tts_transcript_skipped")
-
-            await self.pg_repo.append_transcript_chunk(
-                track_ref_id=track_ref_id,
-                new_segments=[{
-                    "start": payload.start,
-                    "end": payload.end,
-                    "text": payload.text,
-                    "confidence": 1.0,
-                }],
+        Events of an older job, or that would move a finished job backwards,
+        are ignored on purpose and still answered 200 -- answering an error
+        would only make the worker retry something that can never apply.
+        Only a real failure to save answers 500, so the worker retries.
+        """
+        try:
+            applied = await self.pg_repo.apply_room_audio_mix_event(
+                payload.room_id,
+                job_id=payload.job_id,
+                status=payload.status,
+                filename=payload.filename,
+                start_ns=payload.start_ns,
+                duration_sec=payload.duration_sec,
+                unreadable_tracks=payload.unreadable_tracks,
+                skipped_tracks=payload.skipped_tracks,
             )
-            return RecordingEventResponse(received=True, action="tts_transcript_saved")
+        except Exception as e:
+            logger.error(
+                f"Failed to save room audio mix status: room_id={payload.room_id} "
+                f"job_id={payload.job_id} status={payload.status}: {e}",
+                exc_info=True,
+            )
+            raise HTTPException(status_code=500, detail="Failed to update room full audio metadata") from e
 
-        if payload.event == TTS_COMPLETED_EVENT:
-            success_res = await self.pg_repo.update_track_status(track_ref_id=track_ref_id, status="completed")
-            if success_res.get("success"):
-                # update_track_status returns the ORM Track row, not a dict
-                # -- matches redis_save_transcription_service.py's own
-                # handling of the same return shape.
-                track_data = success_res.get("track")
-                room_ref_id = str(track_data.room_ref_id) if isinstance(track_data, Track) and track_data.room_ref_id else None
-                if room_ref_id and await self.pg_repo.check_and_complete_room(room_ref_id):
-                    from orchestrator_service.services.summary_service import get_summary_service
-                    await get_summary_service().generate_summary(room_ref_id)
-            else:
-                # Known race (not yet fixed, monitoring only for now): this
-                # agent-reported event can beat record-service's own
-                # recording.completed (which creates the track row) to
-                # orchestrator if record-service's report_event retries are
-                # still exhausting when close() returns -- see tts_manager.py
-                # cleanup(). If success_res.error == "Not found", the row
-                # never got this update and NOTHING will retry it (this event
-                # only fires once), leaving the track stuck at "wait_process"
-                # and the whole room's summary blocked on
-                # check_and_complete_room forever. Logged as ERROR (not
-                # warning) specifically so this is alertable/greppable.
-                logger.error(
-                    f"tts.completed failed to update track status -- room may get stuck at "
-                    f"wait_process: track_ref_id={track_ref_id} room_id={payload.room_id} "
-                    f"track_id={payload.track_id} reason={success_res.get('error')}"
+        if not applied:
+            logger.info(
+                f"Ignored room audio mix event (stale job or already finished): room_id={payload.room_id} "
+                f"job_id={payload.job_id} status={payload.status}"
+            )
+            return RecordingEventResponse(received=True, action="room_audio_mix_ignored")
+
+        if payload.status == "failed":
+            # Sent to the notification channel (every ERROR log is). The room
+            # has no full-audio file until someone re-runs the job through
+            # POST /api/v2/rooms/id/{room_id}/retry-full-audio.
+            unreadable = ", ".join(payload.unreadable_tracks or []) or "none reported"
+            logger.error(
+                f"❌ Room audio mix failed: room_id={payload.room_id}, job_id={payload.job_id}, "
+                f"unreadable_tracks={unreadable}. Re-run with POST /api/v2/rooms/id/{payload.room_id}"
+                f"/retry-full-audio (skip_unreadable=true to leave those tracks out)",
+                extra={"alert_key": f"room_audio_mix_failed:{payload.room_id}"},
+            )
+        elif payload.skipped_tracks:
+            logger.warning(
+                f"Room audio mix left out unreadable tracks: room_id={payload.room_id}, "
+                f"job_id={payload.job_id}, skipped_tracks={', '.join(payload.skipped_tracks)}"
+            )
+
+        if payload.status in ("completed", "partial", "failed"):
+            # The guard applies at most one terminal status per job, so this
+            # fires at most once per job. The status is already saved: a
+            # failing notice must not turn into a 500 (the worker would
+            # retry and redo the whole mix for nothing).
+            try:
+                room = await self.pg_repo.get_room_by_id(payload.room_id)
+                await metadata_channel.push_room_full_audio_done(
+                    room_id=payload.room_id,
+                    room_name=(room.room_name or "") if room else "",
+                    status=payload.status,
                 )
-            return RecordingEventResponse(received=True, action="tts_completed")
+            except Exception as e:
+                logger.error(f"Failed to push room_full_audio_done for room {payload.room_id}: {e}", exc_info=True)
 
-        logger.warning(f"Unknown tts event type: {payload.event}")
-        return RecordingEventResponse(received=True, action="ignored")
+        return RecordingEventResponse(received=True, action=f"room_audio_mix_{payload.status}")

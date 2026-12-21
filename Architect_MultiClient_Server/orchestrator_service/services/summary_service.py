@@ -23,6 +23,7 @@ from orchestrator_service.exceptions import (
     SummaryRetryNotFoundError,
     TopicCompletionNotFoundError,
 )
+from orchestrator_service.models.room_models import FullAudioInfo
 from orchestrator_service.models.summary_models import (
     OverallContextResult,
     RetryType,
@@ -51,6 +52,7 @@ from orchestrator_service.services.postgresql.pg_transcript_repository import (
     PgTranscriptRepository,
     get_pg_transcript_repository,
 )
+from orchestrator_service.services.summary_dm_task_service import get_summary_dm_task_service
 from orchestrator_service.services.transcript_correction_service import (
     TranscriptCorrectionService,
     get_correction_service,
@@ -61,12 +63,21 @@ from orchestrator_service.utils.participant_identity import (
     build_username_maps,
     format_key_discussions,
     group_next_focus_by_user,
+    is_egress_identity,
     sanitize_and_decode_list,
+    sanitize_title,
 )
 from orchestrator_service.utils.time_convert import convert_to_iso_8601
 
 logger = get_logger(__name__)
 T = TypeVar("T", bound=BaseModel)
+
+
+def _full_audio_info_of(room: Room | None) -> FullAudioInfo | None:
+    """rooms.full_audio_info as the response model, or None if no mix was ever started."""
+    if room is None or room.full_audio_info is None:
+        return None
+    return FullAudioInfo.model_validate(room.full_audio_info)
 
 
 class SummaryService:
@@ -113,7 +124,13 @@ class SummaryService:
         )
         async def _inner() -> T:
             return await llm_service.generate(
-                prompt=prompt, response_model=response_model, model=model, temperature=temperature, top_p=top_p, timeout=timeout
+                prompt=prompt,
+                response_model=response_model,
+                model=model,
+                temperature=temperature,
+                top_p=top_p,
+                timeout=timeout,
+                room_id=room_id,
             )
 
         return await _inner()
@@ -153,7 +170,9 @@ class SummaryService:
                 )
             raise
 
-    def merge_section_summaries(self, sections: list[RoomSectionSummary], overall_context: str) -> dict[str, Any]: # type: ignore[explicit-any]
+    def merge_section_summaries(
+        self, sections: list[RoomSectionSummary], overall_context: str, title: str | None
+    ) -> dict[str, Any]:  # type: ignore[explicit-any]
         raw_data: dict[str, Any] = {  # type: ignore[explicit-any]
             "key_discussions": [],
             "next_focus": {},
@@ -183,6 +202,7 @@ class SummaryService:
             summary_parts.append("Key Discussions\n" + "\n".join(raw_data["key_discussions"]))
 
         return {
+            "title": title,
             "summary": "\n\n".join(summary_parts) if summary_parts else "",
             "action_items": raw_data["next_focus"],
             "detail": raw_data["detail"],
@@ -210,9 +230,13 @@ class SummaryService:
             prompt = build_overall_context_prompt(section_context_str, language)
             result = await self._call_llm_with_fallback(prompt, OverallContextResult, room_id=room_id)
 
-            return self.merge_section_summaries(sections=sections, overall_context=result.context)
+            return self.merge_section_summaries(
+                sections=sections,
+                overall_context=result.context,
+                title=sanitize_title(result.title),
+            )
         except Exception as e:
-            logger.error(f"Failed to generate overall summary for room_id={room_id}: {e}")
+            logger.warning(f"Failed to generate overall summary for room_id={room_id}: {e}")
             raise ValueError(f"Failed to generate overall summary for room_id={room_id}: {e}") from e
 
     async def retry_overall_summary_only(self, room_id: str, language: str = "Vietnamese") -> dict[str, Any]:  # type: ignore[explicit-any]
@@ -300,7 +324,7 @@ class SummaryService:
                             }
                         )
             except Exception as e:
-                logger.error(f"Error processing track {track.id}: {e}")
+                logger.error(f"Error processing track {track.id} of room {room_id}: {e}")
                 continue
 
         if not all_segments:
@@ -350,7 +374,7 @@ class SummaryService:
         try:
             await self.pg_transcript_repo.update_room_participants(room_id, room_participants)
         except Exception as e:
-            logger.error(f"Failed to save speech durations to database: {e}")
+            logger.error(f"Failed to save speech durations for room {room_id}: {e}")
 
         # full_text is used for LLM summarization.
         # It can be a long string, but we keep it as is for now since it's needed for the summary generation step.
@@ -377,7 +401,7 @@ class SummaryService:
                 logger.error(f"Failed to save summary for room: {room_id}")
                 return None
         except Exception as e:
-            logger.error(f"Failed to save summary to DB: {e}")
+            logger.error(f"Failed to save summary to DB for room {room_id}: {e}")
             return None
 
         # 6. Correct transcript via LLM
@@ -410,7 +434,7 @@ class SummaryService:
                 await self.light_summary_service.process_room_by_id(room_id, language=self.config.language)
             except Exception as e:
                 if isinstance(e, TopicCompletionNotFoundError) or "Cannot find completed topic from start_idx" in str(e):
-                    logger.error(
+                    logger.warning(
                         f"Cannot find completed topic from start_idx in light summary for room {room_id}: {e}. "
                         f"Falling back to normal summary flow."
                     )
@@ -419,12 +443,13 @@ class SummaryService:
                         room_id=room_id,
                         room_doc=room_doc,
                         full_text=full_text,
+                        id_to_username=id_to_username,
                         username_to_id=username_to_id,
                         draft_summary=draft_summary,
                         saved_id=saved_id,
                     )
 
-                logger.warning(f"Section processing failed for room {room_id}: {e}. Creating outbox task.")
+                logger.error(f"Section processing failed for room {room_id}: {e}. Creating outbox task.")
                 outbox_created = await self.outbox_repo.add_retry_summarization_task_to_outbox(
                     room_id=str(room_id), retry_type=RetryType.SECTIONS, error_msg=str(e)
                 )
@@ -439,7 +464,7 @@ class SummaryService:
                 # Phase 2: Overall context
                 summary_data = await self.generate_overall_summary(room_id, language=self.config.language)
             except Exception as e:
-                logger.warning(f"Overall summary failed for room {room_id}: {e}. Creating outbox task.")
+                logger.error(f"Overall summary failed for room {room_id}: {e}. Creating outbox task.")
                 outbox_created = await self.outbox_repo.add_retry_summarization_task_to_outbox(
                     room_id=str(room_id), retry_type=RetryType.OVERALL_CONTEXT, error_msg=str(e)
                 )
@@ -475,6 +500,7 @@ class SummaryService:
 
             metadata_channel = MetadataChannel()
             await metadata_channel.push_room_summary_done(room_id=room_id, room_name=(room_doc.room_name or "Unknown"))
+            await get_summary_dm_task_service().enqueue_room_summary_dm(str(room_id))
             return result
 
         else:
@@ -486,6 +512,7 @@ class SummaryService:
                 room_id=room_id,
                 room_doc=room_doc,
                 full_text=full_text,
+                id_to_username=id_to_username,
                 username_to_id=username_to_id,
                 draft_summary=draft_summary,
                 saved_id=saved_id,
@@ -496,20 +523,23 @@ class SummaryService:
         room_id: str,
         room_doc: Room,
         full_text: str,
+        id_to_username: dict[str, str],
         username_to_id: dict[str, str],
         draft_summary: dict[str, Any],  # type: ignore[explicit-any]
         saved_id: str | None,
     ) -> dict[str, Any]:  # type: ignore[explicit-any]
         summary_data_result = None
+        summary_error = "empty LLM result"
 
         try:
             summary_prompt = build_prompt_summary(full_text, self.config.language)
             summary_data_result = await self._call_llm_with_fallback(summary_prompt, SummaryResult, room_id=str(room_id))
         except Exception as e:
-            logger.warning(f"Summary task failed for room {room_id}: {e}")
+            summary_error = f"{type(e).__name__}: {e}"
 
         # If summary failed -> Outbox SUMMARY
         if not summary_data_result:
+            logger.error(f"Summary failed for room {room_id}: {summary_error}. Creating outbox task.")
             outbox_created = await self.outbox_repo.add_retry_summarization_task_to_outbox(
                 room_id=str(room_id), retry_type=RetryType.SUMMARY, error_msg="Summary failed"
             )
@@ -538,6 +568,7 @@ class SummaryService:
                 summary_data_result.detail = sanitize_and_decode_list(summary_data_result.detail, {}, require_brackets=False)
 
         summary_data = {
+            "title": sanitize_title(summary_data_result.title, id_to_username),
             "summary": "\n\n".join(summary_parts) if summary_parts else "",
             "action_items": group_next_focus_by_user(summary_data_result.next_focus) if summary_data_result else {},
             "detail": summary_data_result.detail if summary_data_result and summary_data_result.detail else []
@@ -563,6 +594,7 @@ class SummaryService:
             await metadata_channel.push_room_summary_done(
                 room_id=str(room_id), room_name=room_doc.room_name or "Unknown"
             )
+            await get_summary_dm_task_service().enqueue_room_summary_dm(str(room_id))
         elif not summary_data_result:
             # Summary failed
             logger.warning(f"Summary failed for room {room_id}. Creating SUMMARY outbox task.")
@@ -642,15 +674,18 @@ class SummaryService:
                 await metadata_channel.push_room_summary_done(
                     room_id=room_id, room_name=summary_doc.room_name or "Unknown"
                 )
+                await get_summary_dm_task_service().enqueue_room_summary_dm(str(room_id))
                 return summary_data
             except Exception as e:
                 if isinstance(e, TopicCompletionNotFoundError) or "Cannot find completed topic from start_idx" in str(e):
-                    logger.error(
+                    logger.warning(
                         f"Cannot find completed topic during light summary retry for room {room_id}: {e}. "
                         f"Falling back to normal summary flow."
                     )
                     await self.pg_summary_repo.delete_section_summaries_by_room_id(room_id)
-                    return await self._retry_normal_summary(room_id, summary_doc, full_text, username_to_id)
+                    return await self._retry_normal_summary(
+                        room_id, summary_doc, full_text, id_to_username, username_to_id
+                    )
                 logger.error(f"Failed to retry light summary for room {room_id}: {e}")
                 return None
 
@@ -660,13 +695,14 @@ class SummaryService:
                 f"Retrying room ({total_duration:.1f}s) <= {self.config.threshold_min} mins. Using Normal Summary flow."
             )
             logger.info(f"Retrying LLM with type '{retry_type.value}' for room {room_id} ({len(full_text)} chars)")
-            return await self._retry_normal_summary(room_id, summary_doc, full_text, username_to_id)
+            return await self._retry_normal_summary(room_id, summary_doc, full_text, id_to_username, username_to_id)
 
     async def _retry_normal_summary(
         self,
         room_id: str,
         summary_doc: RoomSummary,
         full_text: str,
+        id_to_username: dict[str, str],
         username_to_id: dict[str, str],
     ) -> dict[str, Any] | None:  # type: ignore[explicit-any]
         try:
@@ -688,6 +724,7 @@ class SummaryService:
                 result.detail = sanitize_and_decode_list(result.detail, {}, require_brackets=False)
 
             summary_data = {
+                "title": sanitize_title(result.title, id_to_username),
                 "summary": "\n\n".join(summary_parts),
                 "action_items": group_next_focus_by_user(result.next_focus) if result else {},
                 "detail": result.detail if result and result.detail else [],
@@ -703,6 +740,7 @@ class SummaryService:
             await metadata_channel.push_room_summary_done(
                 room_id=room_id, room_name=summary_doc.room_name or "Unknown"
             )
+            await get_summary_dm_task_service().enqueue_room_summary_dm(str(room_id))
 
             logger.info(
                 f"Successfully updated summary for room {room_id} and notified clients (success=True)"
@@ -731,6 +769,7 @@ class SummaryService:
         for summary in summaries:
             summary_dict = {c.name: getattr(summary, c.name) for c in summary.__table__.columns}
             room = room_dict.get(str(summary.room_id))
+            summary_dict["full_audio_info"] = _full_audio_info_of(room)
             summary_dict["created_at"] = room.created_at if room else None
             summary_dict["completed_at"] = room.completed_at if room else None
 
@@ -757,6 +796,7 @@ class SummaryService:
             return RoomSummaryResponse.model_construct()
 
         summary_dict = {c.name: getattr(summary, c.name) for c in summary.__table__.columns}
+        summary_dict["full_audio_info"] = _full_audio_info_of(room)
         summary_dict["created_at"] = room.created_at
         # bot/FE both read this field (confirmed in use, don't drop it --
         # RoomSummaryResponse already declares it, this ORM rewrite just
@@ -783,7 +823,7 @@ class SummaryService:
 
         for p in room_participants:
             user_id = p.get("participant_identity")
-            if user_id and not user_id.startswith("EG_"):
+            if user_id and not is_egress_identity(user_id):
                 speech_durations.append({"participant_identity": user_id, "duration": p.get("duration", 0.0)})
 
         summary_dict["speech_durations"] = speech_durations

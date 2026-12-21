@@ -48,8 +48,14 @@ ProtectHome=true
 #     a start) -- exactly the KillMode=process tradeoff above: an agent
 #     surviving its parent's restart is only useful if worker-manager can
 #     still reach it afterward.
-StateDirectory=/var/lib/mezon-agents
-RuntimeDirectory=/run/mezon-agents
+#
+# StateDirectory=/RuntimeDirectory= take a NAME relative to /var/lib and /run
+# (systemd.exec(5)): an absolute path here is rejected ("Path is absolute,
+# ignoring assignment"), which silently leaves the directories uncreated and
+# read-only under ProtectSystem=strict -- worker-manager then logs
+# "mkdir /var/lib/mezon-agents: read-only file system".
+StateDirectory=mezon-agents
+RuntimeDirectory=mezon-agents
 RuntimeDirectoryPreserve=restart
 
 [Install]

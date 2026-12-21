@@ -36,7 +36,7 @@ class PgSummaryRepository:
                 await session.commit()
                 return str(room_uid) if room_uid else None
         except Exception as e:
-            logger.error(f"Failed to save room summary: {e}")
+            logger.error(f"Failed to save room summary for room {summary_data.get('room_id')}: {e}")
             return None
 
     async def update_room_summary(self, room_id: str, summary_data: dict[str, Any]) -> bool:  # type: ignore[explicit-any]
@@ -55,12 +55,12 @@ class PgSummaryRepository:
                 await session.commit()
                 return res.scalar_one_or_none() is not None
         except Exception as e:
-            logger.error(f"Failed to update summary: {e}")
+            logger.error(f"Failed to update summary for room {room_id}: {e}")
             return False
 
-    async def get_summary_done_by_room_ids(
+    async def get_summary_status_and_title_by_room_ids(
         self, room_ids: list[uuid.UUID]
-    ) -> dict[uuid.UUID, bool]:
+    ) -> dict[uuid.UUID, tuple[bool, str | None]]:
         if not room_ids:
             return {}
 
@@ -75,13 +75,16 @@ class PgSummaryRepository:
             async with session_factory() as session:
                 rows = (await session.execute(stmt)).all()
 
-            result: dict[uuid.UUID, bool] = {}
+            result: dict[uuid.UUID, tuple[bool, str | None]] = {}
             for room_id, summary_data in rows:
-                if room_id is not None:
-                    result.setdefault(room_id, bool(summary_data))
+                if room_id is None or room_id in result:
+                    continue
+
+                title = summary_data.get("title") if isinstance(summary_data, dict) else None
+                result[room_id] = (bool(summary_data), title if isinstance(title, str) and title.strip() else None)
             return result
         except Exception:
-            logger.exception("Failed to get summary status for rooms")
+            logger.exception("Failed to get summary status and title for rooms")
             return {}
 
     async def update_room_messages(self, room_id: str, messages: list[dict[str, Any]]) -> bool:  # type: ignore[explicit-any]
@@ -100,7 +103,7 @@ class PgSummaryRepository:
                 await session.commit()
                 return res.scalar_one_or_none() is not None
         except Exception as e:
-            logger.error(f"Failed to update room messages: {e}")
+            logger.error(f"Failed to update messages for room {room_id}: {e}")
             return False
 
     async def flush_correction_progress(  # type: ignore[explicit-any]
@@ -126,7 +129,7 @@ class PgSummaryRepository:
                 await session.commit()
                 return res.scalar_one_or_none() is not None
         except Exception as e:
-            logger.error(f"Failed to flush correction progress for room {room_id}: {e}")
+            logger.warning(f"Failed to flush correction progress for room {room_id}: {e}")
             return False
 
     async def get_summary_by_room_id(self, room_id: str) -> tuple[RoomSummary | None, Room | None]:
@@ -146,7 +149,7 @@ class PgSummaryRepository:
                 summary = await session.scalar(stmt)
                 return summary, room
         except Exception as e:
-            logger.error(f"Failed to get summary by id: {e}")
+            logger.error(f"Failed to get summary by id for room {room_id}: {e}")
             return None, None
 
     async def get_summary_by_room_name(
@@ -225,7 +228,7 @@ class PgSummaryRepository:
                 return True
 
         except Exception as e:
-            logger.error(f"Failed to upsert room section summary: {e}")
+            logger.error(f"Failed to upsert section summary for room {record.get('room_id')}: {e}")
             return False
 
     async def get_section_summaries_by_room_id(self, room_id: str) -> list[RoomSectionSummary]:
@@ -245,7 +248,7 @@ class PgSummaryRepository:
                 return sections
 
         except Exception as e:
-            logger.error(f"Failed to get section summaries by room id: {e}")
+            logger.error(f"Failed to get section summaries by room id {room_id}: {e}")
             return []
 
     async def update_room_summary_data(self, room_id: str, summary_data: dict[str, Any]) -> bool:  # type: ignore[explicit-any]

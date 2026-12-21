@@ -1,0 +1,32 @@
+name: Record service tests
+
+# Warning only: this check is not marked "required" on develop, so a failure
+# shows on the pull request but does not block the merge.
+on:
+  pull_request:
+    branches: [develop, main, "release**"]
+    paths:
+      - "audio-ingestion/record-service/**"
+      - ".github/workflows/record-service-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: audio-ingestion/record-service
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          # Same version as the Dockerfile
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: audio-ingestion/record-service/pyproject.toml
+      - name: Install the service
+        run: pip install .
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v

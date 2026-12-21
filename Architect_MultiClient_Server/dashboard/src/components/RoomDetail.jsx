@@ -204,7 +204,13 @@ const RoomDetail = () => {
 
       {/* Statistics Cards */}
       {statistics && (
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+          <div className="bg-white rounded-lg shadow p-6">
+            <div className="text-sm font-medium text-gray-500">Participants</div>
+            <div className="mt-2 text-3xl font-bold text-gray-900">
+              {statistics.participant_count ?? '—'}
+            </div>
+          </div>
           <div className="bg-white rounded-lg shadow p-6">
             <div className="text-sm font-medium text-gray-500">Total Tracks</div>
             <div className="mt-2 text-3xl font-bold text-gray-900">
