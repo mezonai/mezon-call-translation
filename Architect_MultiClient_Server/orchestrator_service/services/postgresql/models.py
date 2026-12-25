@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, Index, Integer, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, Index, Integer, Text, func
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -151,6 +151,46 @@ class TranscriptChunk(Base):
     __table_args__ = (
         Index("ix_chunks_track_ref_id", "track_ref_id"),
         Index("ix_chunks_track_chunk_index", "track_ref_id", "chunk_index"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# filtered_segments
+# ---------------------------------------------------------------------------
+class FilteredSegment(Base):
+    """
+    Corresponds to PostgreSQL 'filtered_segments' table.
+    Segments left out of the transcript, kept only to study the filters.
+    Never read this table to build a transcript or a summary.
+    """
+
+    __tablename__ = "filtered_segments"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    track_ref_id: Mapped[str] = mapped_column(Text, nullable=False)  # egress_id
+    source: Mapped[str] = mapped_column(Text, nullable=False)  # which service dropped it: 'orchestrator' or 'stt'
+    filter_reason: Mapped[str] = mapped_column(Text, nullable=False)
+    filter_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    start_time: Mapped[float] = mapped_column(Float, nullable=False)
+    end_time: Mapped[float] = mapped_column(Float, nullable=False)
+    text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Use `Any` type because `segment_metadata` has JSON format and complex value type hints
+    segment_metadata: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)  # type: ignore[explicit-any]
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index(
+            "uq_filtered_segments_span",
+            "track_ref_id",
+            "source",
+            "filter_reason",
+            "start_time",
+            "end_time",
+            unique=True,
+        ),
+        Index("ix_filtered_segments_created_at", "created_at"),
     )
 
 

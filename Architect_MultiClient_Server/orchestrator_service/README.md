@@ -80,7 +80,25 @@ cd Architect_MultiClient_Server/orchestrator_service
 alembic upgrade head
 ```
 
-Current migrations end at `010_add_room_full_audio_info` (adds `rooms.full_audio_info`). The chain is linear: `007_add_correction_progress` → `008_summary_dm_deliveries` → `009_remove_derivative_tracking` (removes the obsolete `tracks.derivative_status` column while retaining `rooms.record_notified_at` as the once-only recording-ready notification guard) → `010_add_room_full_audio_info`.
+Current migrations end at `011_add_filtered_segments` (adds the `filtered_segments` table). Run it before starting code that uses the table: without it, re-transcribing a room fails. The chain is linear: `007_add_correction_progress` → `008_summary_dm_deliveries` → `009_remove_derivative_tracking` (removes the obsolete `tracks.derivative_status` column while retaining `rooms.record_notified_at` as the once-only recording-ready notification guard) → `010_add_room_full_audio_info` (adds `rooms.full_audio_info`) → `011_add_filtered_segments`.
+
+### Filtered segments
+
+Segments left out of a transcript are kept in `filtered_segments`, only to study the filters. Transcripts and summaries never read this table.
+
+- `source`: which service dropped the segment, `orchestrator` (`services/hallucination_filter_service.py`) or `stt` (the `dropped_segments` field of a save task).
+- `filter_reason`, `filter_score`: why it was dropped.
+- `segment_metadata`: the metrics Whisper returned, including the probability of each word (`words`).
+
+Processing a batch twice updates the same rows, and re-transcribing a room deletes its rows. Segments dropped in one room:
+
+```sql
+SELECT f.source, f.filter_reason, f.filter_score, f.start_time, f.end_time, f.text, f.segment_metadata
+FROM filtered_segments f
+JOIN tracks t ON t.id = f.track_ref_id
+WHERE t.room_ref_id = '<room id>'
+ORDER BY f.start_time;
+```
 
 ## Configuration
 

@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from orchestrator_service.services.postgresql.database import get_session_factory
 from orchestrator_service.services.postgresql.models import (
+    FilteredSegment,
     MetadataEvent,
     Room,
     RoomSectionSummary,
@@ -464,6 +465,64 @@ class PgTranscriptRepository:
             logger.error(f"Failed to append chunks for track {track_ref_id}: {e}")
             return False
 
+    async def save_filtered_segments(  # type: ignore[explicit-any]
+        self, track_ref_id: str, source: str, segments: list[dict[str, Any]]
+    ) -> bool:
+        """
+        Store segments that were left out of the transcript.
+
+        Saving the same span again updates its row, so a batch can be processed twice.
+        A failure is only a warning: the transcript itself is not affected.
+        """
+        if not segments:
+            return True
+
+        # One statement cannot update the same row twice, so keep the last segment of each key.
+        rows: dict[tuple[str, float, float], dict[str, Any]] = {}  # type: ignore[explicit-any]
+        session_factory = get_session_factory()
+        try:
+            for segment in segments:
+                reason = str(segment.get("filter_reason") or "unknown")
+                start_time = float(segment.get("start") or 0.0)
+                end_time = float(segment.get("end") or 0.0)
+                rows[(reason, start_time, end_time)] = {
+                    "id": uuid.uuid4(),
+                    "track_ref_id": track_ref_id,
+                    "source": source,
+                    "filter_reason": reason,
+                    "filter_score": segment.get("filter_score"),
+                    "start_time": start_time,
+                    "end_time": end_time,
+                    "text": segment.get("text"),
+                    "segment_metadata": segment.get("metadata"),
+                }
+
+            stmt = insert(FilteredSegment).values(list(rows.values()))
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[
+                    FilteredSegment.track_ref_id,
+                    FilteredSegment.source,
+                    FilteredSegment.filter_reason,
+                    FilteredSegment.start_time,
+                    FilteredSegment.end_time,
+                ],
+                set_={
+                    "filter_score": stmt.excluded.filter_score,
+                    "text": stmt.excluded.text,
+                    "segment_metadata": stmt.excluded.segment_metadata,
+                },
+            )
+            async with session_factory() as session, session.begin():
+                await session.execute(stmt)
+            return True
+        except Exception as e:
+            # The driver error quotes the row, so log only its type: the text is meeting content.
+            logger.warning(
+                f"Failed to save {len(segments)} filtered segments ({source}) for track {track_ref_id}: "
+                f"{type(e).__name__}"
+            )
+            return False
+
     def _build_metadata_events_condition_query(
         self,
         stmt: Select[tuple[_T]],
@@ -718,7 +777,8 @@ class PgTranscriptRepository:
 
     async def reset_room_transcription(self, room_id: str) -> dict[str, Any]:
         """
-        Reset transcript chunks, summaries, and track statuses for a room to allow clean re-transcription.
+        Reset transcript chunks, filtered segments, summaries, and track statuses for a room
+        to allow clean re-transcription.
         """
         session_factory = get_session_factory()
         now = datetime.now(UTC)
@@ -739,12 +799,15 @@ class PgTranscriptRepository:
                     tracks = list((await session.scalars(track_stmt)).all())
                     track_ids = [t.id for t in tracks]
 
-                    # 3. Delete transcript_chunks
+                    # 3. Delete transcript_chunks and filtered_segments
                     deleted_chunks = 0
                     if track_ids:
                         del_chunk_stmt = delete(TranscriptChunk).where(TranscriptChunk.track_ref_id.in_(track_ids))
                         chunk_res = await session.execute(del_chunk_stmt)
                         deleted_chunks = chunk_res.rowcount or 0
+                        await session.execute(
+                            delete(FilteredSegment).where(FilteredSegment.track_ref_id.in_(track_ids))
+                        )
 
                     # 4. Delete room summaries
                     del_summary_stmt = delete(RoomSummary).where(RoomSummary.room_id == room.id)

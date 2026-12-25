@@ -27,6 +27,9 @@ class SaveTranscriptionTask(BaseProducerTask):
         end_time: End time of last segment in this chunk (seconds)
         item_count: Number of segments in this chunk
         is_final: True if this is the last chunk for the transcription
+        dropped_segments: Segments the STT service left out of `segments`, as dicts with
+            start, end, text, filter_reason, metadata. Never part of the transcript.
+            Absent from messages of older STT versions.
         status: Processing status (pending, processing, completed, failed)
         message_id: Redis stream message ID (set when consumed from Redis)
     """
@@ -40,6 +43,7 @@ class SaveTranscriptionTask(BaseProducerTask):
     item_count: int = field(kw_only=True)
     is_final: bool = field(kw_only=True)
     duration_after_vad_sec: float | None = field(default=None, kw_only=True)
+    dropped_segments: list[dict[str, object]] = field(default_factory=list, kw_only=True)
 
     # Optional fields with defaults
     status: str = "pending"
@@ -72,6 +76,9 @@ class SaveTranscriptionTask(BaseProducerTask):
         )
         if self.duration_after_vad_sec is not None:
             base_dict["duration_after_vad_sec"] = str(self.duration_after_vad_sec)
+        # A rejected task is queued again from this dict, so the field must survive the round trip.
+        if self.dropped_segments:
+            base_dict["dropped_segments"] = json.dumps(self.dropped_segments)
 
         return base_dict
 
@@ -122,7 +129,8 @@ class SaveTranscriptionTask(BaseProducerTask):
             priority=parse_priority(decoded.get("priority", TaskPriority.NORMAL)),
             retry_count=int(decoded.get("retry_count", 0)),
             created_at=float(decoded.get("created_at", 0.0)),
-            duration_after_vad_sec=duration_after_vad_sec
+            duration_after_vad_sec=duration_after_vad_sec,
+            dropped_segments=json.loads(decoded.get("dropped_segments") or "[]"),
         )
 
     def __repr__(self) -> str:
