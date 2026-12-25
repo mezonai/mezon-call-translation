@@ -29,8 +29,8 @@ def word(text: str, at: float, compression: float = 1.0, probability: float = 0.
     return {"start": at, "end": at + 0.1, "text": text, "probability": probability, "metadata": metadata}
 
 
-def run(span_seconds: list[tuple[int, int]], decodes: list[list[dict]]):
-    """Segments and stats when Whisper returns ``decodes``, one per call."""
+def run_prepared(span_seconds: list[tuple[int, int]], decodes: list[list[dict]]):
+    """Segments and the prepared audio when Whisper returns ``decodes``, one per call."""
     audio = np.zeros(20 * RATE, dtype=np.float32)
     spans = [{"start": a * RATE, "end": b * RATE} for a, b in span_seconds]
     prepared = PreparedAudio(audio, spans, pack_speech_with_silence(audio, spans), TranscriptionStats())
@@ -40,7 +40,13 @@ def run(span_seconds: list[tuple[int, int]], decodes: list[list[dict]]):
     )
     transcriber._model = MagicMock()
     transcriber._transcribe_with_whisper = MagicMock(side_effect=decodes)
-    return list(transcriber.iter_segments(prepared)), prepared.stats
+    return list(transcriber.iter_segments(prepared)), prepared
+
+
+def run(span_seconds: list[tuple[int, int]], decodes: list[list[dict]]):
+    """Like run_prepared, with the stats instead of the prepared audio."""
+    segments, prepared = run_prepared(span_seconds, decodes)
+    return segments, prepared.stats
 
 
 class RepetitionRerunTest(unittest.TestCase):
