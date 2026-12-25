@@ -18,7 +18,7 @@ import logging
 import re
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
 
@@ -65,6 +65,18 @@ class VadTranscriptionSegment:
     metadata: dict | None = None
 
 
+@dataclass(frozen=True)
+class DroppedSegment:
+    """Words of one VAD span that were left out of its transcript, and why."""
+
+    start: float
+    end: float
+    text: str
+    # "loop": the decode ran into a repetition loop. "blacklist": known Whisper spam.
+    filter_reason: str
+    metadata: dict
+
+
 @dataclass
 class TranscriptionStats:
     """Decode counters for one recording, updated while segments are yielded."""
@@ -85,6 +97,9 @@ class PreparedAudio:
     spans: list[dict]
     packed_chunks: list[dict]
     stats: TranscriptionStats
+    # Filled by iter_segments before it yields the segments of a chunk. The
+    # consumer may empty it at any time.
+    dropped: list[DroppedSegment] = field(default_factory=list)
 
     @property
     def duration_after_vad_sec(self) -> float:
@@ -183,11 +198,11 @@ def text_tokens(text: str, metadata: dict | None = None) -> list[dict]:
     return [{"text": token, "metadata": metadata} for token in text.strip().split()]
 
 
-def drop_hallucinations(segments: list[dict]) -> list[dict]:
+def drop_hallucinations(segments: list[dict]) -> tuple[list[dict], list[dict]]:
     """Apply the blacklist across one whole decode, keeping segment boundaries.
 
     Filtering the concatenated tokens still catches a phrase that Whisper split
-    over two segments. Segments left without text are removed.
+    over two segments. Returns the segments kept, and those left without text.
     """
     tokens = [
         token
@@ -198,11 +213,12 @@ def drop_hallucinations(segments: list[dict]) -> list[dict]:
     words: dict[int, list[str]] = {}
     for token in kept:
         words.setdefault(token["metadata"]["segment"], []).append(token["text"])
-    return [
+    remaining = [
         {**segment, "text": " ".join(words[index])}
         for index, segment in enumerate(segments)
         if index in words
     ]
+    return remaining, [segment for index, segment in enumerate(segments) if index not in words]
 
 
 def is_repetition(word: dict) -> bool:
@@ -232,6 +248,22 @@ def word_probabilities(words: list[dict]) -> list[dict]:
         {"word": word["text"], "probability": round(float(word["probability"]), 2)}
         for word in words
     ]
+
+
+def segment_metadata(words: list[dict], rerun: bool) -> dict:
+    """Quality metrics and word probabilities of the words of one span."""
+    return {**(average_metadata(words) or {}), "rerun": rerun, "words": word_probabilities(words)}
+
+
+def dropped_segment(child: dict, words: list[dict], reason: str, rerun: bool) -> DroppedSegment:
+    """Describe the words dropped from one span, timed like its transcript."""
+    return DroppedSegment(
+        start=round(child["source_start"] / WHISPER_SAMPLE_RATE, 3),
+        end=round(child["source_end"] / WHISPER_SAMPLE_RATE, 3),
+        text=" ".join(word["text"] for word in words),
+        filter_reason=reason,
+        metadata=segment_metadata(words, rerun),
+    )
 
 
 class VadWhisperTranscriber:
@@ -325,7 +357,7 @@ class VadWhisperTranscriber:
                 for word in decoded.words or []
                 if word.word.strip()
             )
-        return drop_hallucinations(words)
+        return words
 
     def prepare_audio(self, audio: np.ndarray) -> PreparedAudio:
         """Create source spans and packed model inputs for one raw PCM recording."""
@@ -343,7 +375,10 @@ class VadWhisperTranscriber:
         )
 
     def iter_segments(self, prepared: PreparedAudio) -> Iterator[VadTranscriptionSegment]:
-        """Yield final segments in source order, one packed chunk at a time."""
+        """Yield final segments in source order, one packed chunk at a time.
+
+        Words left out of the transcript are added to ``prepared.dropped``.
+        """
         if self._model is None:
             raise RuntimeError("VadWhisperTranscriber is not initialized")
         stats = prepared.stats
@@ -353,7 +388,7 @@ class VadWhisperTranscriber:
             # Only time spent decoding is counted, not time the consumer takes
             # between yields.
             started = time.perf_counter()
-            decoded = self._transcribe_with_whisper(chunk["audio"])
+            decoded, spam = drop_hallucinations(self._transcribe_with_whisper(chunk["audio"]))
             stats.whisper_calls += 1
             logger.debug(
                 "Chunk %d - Whisper result: %r",
@@ -365,20 +400,28 @@ class VadWhisperTranscriber:
             # decoding the same audio again would not change the result.
             rerun: set[int] = set()
             looped = False
+            # At most one entry per span and reason: a later decode replaces an earlier one.
+            dropped: dict[tuple[int, str], DroppedSegment] = {}
             if len(children) == 1:
-                slots = [decoded]
+                slots, spam_slots = [decoded], [spam]
             else:
                 # A loop spreads its words over several spans and hides the
                 # speech in them, so nothing from that decode can be trusted.
                 looped = any(is_repetition(word) for word in decoded)
                 slots = [[] for _ in children] if looped else assign_words(decoded, children)
+                spam_slots = [[] for _ in children] if looped else assign_words(spam, children)
                 rerun = {index for index, slot in enumerate(slots) if not slot}
+            for index, words in enumerate(spam_slots):
+                if words:
+                    dropped[index, "blacklist"] = dropped_segment(children[index], words, "blacklist", rerun=False)
 
             for index in sorted(rerun):
                 child = children[index]
-                slots[index] = self._transcribe_with_whisper(
-                    prepared.audio[child["source_start"] : child["source_end"]]
+                slots[index], spam = drop_hallucinations(
+                    self._transcribe_with_whisper(prepared.audio[child["source_start"] : child["source_end"]])
                 )
+                if spam:
+                    dropped[index, "blacklist"] = dropped_segment(child, spam, "blacklist", rerun=True)
                 stats.whisper_calls += 1
                 if looped:
                     stats.rerun_repetition += 1
@@ -391,6 +434,9 @@ class VadWhisperTranscriber:
             stats.elapsed_sec += time.perf_counter() - started
             for index, slot in enumerate(slots):
                 kept = [word for word in slot if not is_repetition(word)]
+                looping = [word for word in slot if is_repetition(word)]
+                if looping:
+                    dropped[index, "loop"] = dropped_segment(children[index], looping, "loop", index in rerun)
                 if slot and not kept:
                     stats.dropped_repetition += 1
                     logger.warning(
@@ -398,6 +444,7 @@ class VadWhisperTranscriber:
                         chunk_idx, children[index]["speech_id"], MAX_COMPRESSION_RATIO, len(slot),
                     )
                 slots[index] = kept
+            prepared.dropped.extend(dropped.values())
 
             for index, (child, slot) in enumerate(zip(children, slots)):
                 text = " ".join(segment["text"] for segment in slot).strip()
@@ -407,11 +454,7 @@ class VadWhisperTranscriber:
                     start=round(child["source_start"] / WHISPER_SAMPLE_RATE, 3),
                     end=round(child["source_end"] / WHISPER_SAMPLE_RATE, 3),
                     text=text,
-                    metadata={
-                        **(average_metadata(slot) or {}),
-                        "rerun": index in rerun,
-                        "words": word_probabilities(slot),
-                    },
+                    metadata=segment_metadata(slot, index in rerun),
                 )
 
     def shutdown(self) -> None:

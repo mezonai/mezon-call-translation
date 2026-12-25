@@ -28,6 +28,8 @@ class SaveTranscriptionTask(BaseProducerTask):
         end_time: End time of last segment in this chunk (seconds)
         item_count: Number of segments in this chunk
         is_final: True if this is the last chunk for the transcription
+        dropped_segments: Segments left out of `segments`, as dicts with start, end, text,
+            filter_reason, metadata. The orchestrator stores them apart from the transcript.
         status: Processing status (pending, processing, completed, failed)
         message_id: Redis stream message ID (set when consumed from Redis)
     """
@@ -41,6 +43,7 @@ class SaveTranscriptionTask(BaseProducerTask):
     item_count: int = field(kw_only=True)
     is_final: bool = field(kw_only=True)
     duration_after_vad_sec: Optional[float] = field(default=None, kw_only=True)
+    dropped_segments: List[Dict[str, Any]] = field(default_factory=list, kw_only=True)
     
     # Optional fields with defaults
     status: str = "pending"
@@ -69,6 +72,8 @@ class SaveTranscriptionTask(BaseProducerTask):
         
         if self.duration_after_vad_sec is not None:
             base_dict["duration_after_vad_sec"] = str(self.duration_after_vad_sec)
+        if self.dropped_segments:
+            base_dict["dropped_segments"] = json.dumps(self.dropped_segments)
 
         return base_dict
     

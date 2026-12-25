@@ -14,7 +14,7 @@ import tempfile
 import shutil
 import threading
 from concurrent.futures import Future, wait
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, List, Any
 from pathlib import Path
 from dataclasses import dataclass
 
@@ -352,23 +352,36 @@ class WhisperTranscriptionProcessor:
                 
                 # Collect segments into batches
                 current_batch = []
+                base_meta = {
+                    "engine": "whisper_word_pack_v1",
+                    "timestamp_source": "vad_span",
+                }
+
+                def take_dropped() -> List[Dict[str, Any]]:
+                    """Segments dropped since the last batch, ready to send."""
+                    dropped = [
+                        {
+                            "start": segment.start,
+                            "end": segment.end,
+                            "text": segment.text,
+                            "filter_reason": segment.filter_reason,
+                            "metadata": {**base_meta, **segment.metadata},
+                        }
+                        for segment in prepared_audio.dropped
+                    ]
+                    prepared_audio.dropped.clear()
+                    return dropped
                 
                 for vad_segment in transcriber.iter_segments(prepared_audio):
                     if consumer_stopped.is_set():
                         return
-                    base_meta = {
-                        "engine": "whisper_word_pack_v1",
-                        "timestamp_source": "vad_span",
-                    }
-                    if vad_segment.metadata:
-                        base_meta.update(vad_segment.metadata)
                         
                     segment = TranscriptionSegment(
                         start=vad_segment.start,
                         end=vad_segment.end,
                         text=vad_segment.text,
                         confidence=None,
-                        metadata=base_meta
+                        metadata={**base_meta, **(vad_segment.metadata or {})}
                     )
                     
                     segment_dict = segment.to_dict()
@@ -376,7 +389,7 @@ class WhisperTranscriptionProcessor:
                     
                     # When batch is full, send it immediately
                     if len(current_batch) >= self.CHUNK_BATCH_SIZE:
-                        publish('batch', current_batch.copy(), wait_for_enqueue=True)
+                        publish('batch', (current_batch.copy(), take_dropped()), wait_for_enqueue=True)
                         current_batch.clear()
                 
                 stats = prepared_audio.stats
@@ -395,9 +408,10 @@ class WhisperTranscriptionProcessor:
                     stats.elapsed_sec,
                 )
 
-                # Send remaining segments as final batch
-                if current_batch:
-                    publish('batch', current_batch, wait_for_enqueue=True)
+                # Send remaining segments as final batch; it may hold only dropped ones
+                dropped = take_dropped()
+                if current_batch or dropped:
+                    publish('batch', (current_batch, dropped), wait_for_enqueue=True)
                 
                 # Signal completion
                 publish(
@@ -433,14 +447,15 @@ class WhisperTranscriptionProcessor:
                 msg_type, data, acknowledgement = await batch_queue.get()
                 
                 if msg_type == 'batch':
-                    batch_segments = data
+                    batch_segments, dropped_segments = data
                     total_segments += len(batch_segments)
                     full_text_parts.extend(
                         segment["text"] for segment in batch_segments if segment["text"]
                     )
                     
-                    start_time = batch_segments[0]['start']
-                    end_time = batch_segments[-1]['end']
+                    timed_segments = batch_segments or dropped_segments
+                    start_time = timed_segments[0]['start']
+                    end_time = timed_segments[-1]['end']
                     
                     task = SaveTranscriptionTask(
                         track_ref_id=track_ref_id,
@@ -451,6 +466,7 @@ class WhisperTranscriptionProcessor:
                         item_count=len(batch_segments),
                         is_final=False,
                         status="pending",
+                        dropped_segments=dropped_segments,
                     )
                     
                     try:
@@ -464,7 +480,7 @@ class WhisperTranscriptionProcessor:
                     
                     logger.info(
                         f"📥 Sent batch {chunk_index + 1}: "
-                        f"{len(batch_segments)} segments, "
+                        f"{len(batch_segments)} segments, {len(dropped_segments)} dropped, "
                         f"time={start_time:.1f}-{end_time:.1f}s"
                     )
                     
