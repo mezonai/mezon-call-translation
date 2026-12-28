@@ -7,7 +7,7 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from orchestrator_service.config.application_config import LLMConfig
 from orchestrator_service.models.transcript_models import CorrectedEntry, TranscriptCorrectionResult
@@ -74,7 +74,24 @@ class OverallContextPromptTest(unittest.TestCase):
         prompt = build_overall_context_prompt('[{"section_index": 1, "context": "Test"}]')
         self.assertNotIn("```json", prompt)
         self.assertIn("# EXAMPLE OUTPUT", prompt)
-        self.assertIn("Do NOT include schema metadata keys", prompt)
+        self.assertIn('containing the keys "context" and "title"', prompt)
+        self.assertIn("Do NOT include schema metadata keys (`properties`, `required`, `type`, `$defs`)", prompt)
+
+
+class TranscriptCorrectionResultValidationTest(unittest.TestCase):
+    def test_empty_entries_list_is_valid(self) -> None:
+        result = TranscriptCorrectionResult.model_validate({"entries": []})
+        self.assertEqual(result.entries, [])
+
+    def test_missing_entries_key_raises_validation_error(self) -> None:
+        for invalid_payload in (
+            {},
+            {"index": 0, "corrected_content": "a"},
+            {"properties": {"entries": [{"index": 0, "corrected_content": "a"}]}},
+        ):
+            with self.subTest(payload=invalid_payload):
+                with self.assertRaises(ValidationError):
+                    TranscriptCorrectionResult.model_validate(invalid_payload)
 
 
 class LLMServiceEmptyResponseTest(unittest.IsolatedAsyncioTestCase):

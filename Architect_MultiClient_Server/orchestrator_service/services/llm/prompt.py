@@ -294,7 +294,7 @@ Create an overall context summary and a short title for the entire transcript ba
 6. Make `title` specific to the main topic, project, feature, task, or confirmed outcome; avoid generic meeting titles.
 
 # OUTPUT FORMAT
-Only return a valid JSON object matching the schema below. Do NOT include schema metadata keys (`properties`, `required`, `title`, `type`, `$defs`) in your response:
+Only return a valid JSON object containing the keys "context" and "title" matching the schema below. Do NOT include schema metadata keys (`properties`, `required`, `type`, `$defs`) in your response:
 
 {OverallContextResult.model_json_schema()}
 
