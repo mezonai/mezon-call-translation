@@ -274,6 +274,10 @@ class RedisSaveTranscriptionService:
                 self._local_stats["batches_processed"] += 1
                 return True
 
+            # Segments the STT service dropped itself; a batch may hold nothing else
+            if task.dropped_segments:
+                await self._pg_repo.save_filtered_segments(task.track_ref_id, "stt", task.dropped_segments)
+
             # Handle normal pending batch with segments
             if task.segments and len(task.segments) > 0:
                 clean_segments, filtered_segments = await self._hallucination_filter.filter_segments_async(task.segments)
@@ -285,6 +289,8 @@ class RedisSaveTranscriptionService:
                         logger.debug(
                             f"   • Reason: {f_seg.get('filter_reason')} (score: {f_seg.get('filter_score')}) | Text: {f_seg.get('text')}"
                         )
+                    # Best effort: a failure here must not stop the transcript from being saved
+                    await self._pg_repo.save_filtered_segments(task.track_ref_id, "orchestrator", filtered_segments)
 
                 if clean_segments:
                     # Save clean segments to PostgreSQL

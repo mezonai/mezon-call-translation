@@ -27,6 +27,8 @@ The pipeline lives in `service/whisper_vad_transcriber.py` (decoding) and `servi
 
 Each output segment carries `engine: whisper_word_pack_v1`, Whisper's quality metrics, `rerun`, and `words`: one `{"word", "probability"}` per word of the segment's text, in order, with Whisper's word probability rounded to 2 decimals. Word timestamps are not kept, since they are times in the packed chunk. One "Transcription stats" log line per recording reports the number of Whisper calls, re-decoded spans and spans dropped because their decode looped.
 
+Words left out of the transcript are not lost: each batch carries them in `dropped_segments`, one entry per span and reason, with the span's times, the text and the same metadata as a transcript segment. `filter_reason` is `blacklist` (step 3) or `loop` (step 5). The orchestrator stores them in its `filtered_segments` table, apart from the transcript. The first decode of a looping chunk is not sent, because step 5 replaces it.
+
 Unit tests for packing and mapping (numpy only): `python -m unittest discover -s tests -v`.
 
 ### Known limitations

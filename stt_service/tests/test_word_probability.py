@@ -1,7 +1,7 @@
 """Each segment's metadata lists Whisper's probability for every word of its text.
 
 The model is never loaded: ``_transcribe_with_whisper`` is replaced, except in
-the last test, which replaces only the model's ``transcribe``.
+one test, which replaces only the model's ``transcribe``.
 """
 
 import json
@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 import numpy as np
 from test_repetition_rerun import run, word
 
-from stt_service.service.whisper_vad_transcriber import VadWhisperTranscriber
+from stt_service.service.whisper_vad_transcriber import VadWhisperTranscriber, drop_hallucinations
 
 
 def words_of(segment) -> list[tuple[str, float]]:
@@ -72,9 +72,12 @@ class WordProbabilityTest(unittest.TestCase):
         transcriber._model = MagicMock()
         transcriber._model.transcribe.return_value = (iter([segment]), None)
 
-        result = transcriber._transcribe_with_whisper(np.zeros(16_000, dtype=np.float32))
+        kept, dropped = drop_hallucinations(
+            transcriber._transcribe_with_whisper(np.zeros(16_000, dtype=np.float32))
+        )
 
-        self.assertEqual([(w["text"], w["probability"]) for w in result], [("xin", 0.93), ("chào", 0.52)])
+        self.assertEqual([(w["text"], w["probability"]) for w in kept], [("xin", 0.93), ("chào", 0.52)])
+        self.assertEqual([(w["text"], w["probability"]) for w in dropped], [(t, 0.99) for t in spam])
 
     def test_metadata_stays_json_serializable(self) -> None:
         segments, _ = run([(0, 2)], [[word("xin", 0.5, probability=np.float32(0.876))]])
