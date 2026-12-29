@@ -399,6 +399,8 @@ class TranscriptCorrectionConfig:
     retry_count: int = 3
     chunk_duration_min: int = 15
     previous_context_min: int = 5
+    max_messages_per_chunk: int = 25
+    max_chunk_chars: int = 4000
 
     fallback_enable: bool = True
     fallback_provider: str = "mezon"
@@ -419,6 +421,8 @@ class TranscriptCorrectionConfig:
             retry_count=int(os.getenv("CORRECTION_LLM_RETRY_COUNT", "3")),
             chunk_duration_min=int(os.getenv("CORRECTION_CHUNK_DURATION_MIN", "15")),
             previous_context_min=int(os.getenv("CORRECTION_PREVIOUS_CONTEXT_MIN", "5")),
+            max_messages_per_chunk=int(os.getenv("CORRECTION_MAX_MESSAGES_PER_CHUNK", "25")),
+            max_chunk_chars=int(os.getenv("CORRECTION_MAX_CHUNK_CHARS", "4000")),
             fallback_enable=os.getenv("CORRECTION_LLM_FALLBACK_ENABLE", "true").lower() == "true",
             fallback_provider=os.getenv("CORRECTION_LLM_FALLBACK_PROVIDER", "mezon"),
             fallback_model=os.getenv("CORRECTION_LLM_FALLBACK_MODEL", "gemini-3.7-flash-high"),

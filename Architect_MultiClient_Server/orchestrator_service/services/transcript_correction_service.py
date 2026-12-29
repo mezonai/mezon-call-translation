@@ -6,7 +6,8 @@ import logging
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
-from pydantic import BaseModel
+from openai import LengthFinishReasonError
+from pydantic import BaseModel, ValidationError
 from tenacity import (
     before_sleep_log,
     retry,
@@ -31,6 +32,11 @@ from orchestrator_service.utils.summary_utils import parse_timestamp_to_seconds
 
 logger = get_logger(__name__)
 T = TypeVar("T", bound=BaseModel)
+
+SPLITTABLE_EXCEPTIONS = (ValueError, ValidationError, LengthFinishReasonError)
+DEFAULT_MAX_MESSAGES_PER_CHUNK = 25
+DEFAULT_MAX_CHUNK_CHARS = 4000
+MAX_SPLIT_DEPTH = 2
 
 
 class TranscriptCorrectionService:
@@ -116,12 +122,24 @@ class TranscriptCorrectionService:
             raise
 
     def get_candidate_end_idx(self, messages: list[dict[str, Any]], start_idx: int, duration_min: int) -> int:  # type: ignore[explicit-any]
-        """Find the index where the time difference from start_idx is exactly duration_min."""
+        """Find the end index capped by duration_min, max_messages_per_chunk, and max_chunk_chars."""
         start_time = parse_timestamp_to_seconds(messages[start_idx]["timestamp"])
         target_sec = start_time + duration_min * 60
+        max_messages = getattr(self.config, "max_messages_per_chunk", DEFAULT_MAX_MESSAGES_PER_CHUNK)
+        max_chars = getattr(self.config, "max_chunk_chars", DEFAULT_MAX_CHUNK_CHARS)
 
+        total_chars = 0
         end_idx = start_idx
-        while end_idx < len(messages) and parse_timestamp_to_seconds(messages[end_idx]["timestamp"]) <= target_sec:
+        while end_idx < len(messages):
+            if parse_timestamp_to_seconds(messages[end_idx]["timestamp"]) > target_sec:
+                break
+            msg_len = len((messages[end_idx].get("content") or "").strip())
+            if end_idx > start_idx:
+                if (end_idx - start_idx) >= max_messages:
+                    break
+                if total_chars + msg_len > max_chars:
+                    break
+            total_chars += msg_len
             end_idx += 1
 
         return min(end_idx, len(messages))
@@ -205,58 +223,79 @@ class TranscriptCorrectionService:
             if end_idx == start_idx:
                 end_idx += 1
 
-            chunk_lines = []
-            for i in range(start_idx, end_idx):
-                content = corrected_messages[i].get("content", "").strip()
-                if content:
-                    chunk_lines.append(f"[{i}] {content}")
+            # A stack saving all splitted chunk, marked by start_idx, end_idx and its current depth, pop to get the chunk with smallest index
+            pending_ranges: list[tuple[int, int, int]] = [(start_idx, end_idx, 0)]
+            while pending_ranges:
+                sub_start, sub_end, depth = pending_ranges.pop()
 
-            if not chunk_lines:
-                start_idx = end_idx
-                continue
+                chunk_lines = []
+                for i in range(sub_start, sub_end):
+                    content = corrected_messages[i].get("content", "").strip()
+                    if content:
+                        chunk_lines.append(f"[{i}] {content}")
 
-            indexed_content = "\n".join(chunk_lines)
-            previous_context = self._build_previous_context(corrected_messages, start_idx)
+                if not chunk_lines:
+                    continue
 
-            logger.info(f"Correcting chunk {start_idx}->{end_idx - 1} for room {room_id}")
+                indexed_content = "\n".join(chunk_lines)
+                previous_context = self._build_previous_context(corrected_messages, sub_start)
 
-            try:
-                prompt = build_transcript_correction_prompt(indexed_content, previous_context)
-                result = await self._call_llm_with_fallback(prompt, TranscriptCorrectionResult, room_id=room_id)
+                logger.info(f"Correcting chunk {sub_start}->{sub_end - 1} for room {room_id}")
 
-                for entry in result.entries:
-                    idx = entry.index
-                    if start_idx <= idx < end_idx:
-                        corrected_messages[idx]["content"] = entry.corrected_content
-                    else:
+                try:
+                    prompt = build_transcript_correction_prompt(indexed_content, previous_context)
+                    result = await self._call_llm_with_fallback(prompt, TranscriptCorrectionResult, room_id=room_id)
+
+                    for entry in result.entries:
+                        idx = entry.index
+                        if sub_start <= idx < sub_end:
+                            corrected_messages[idx]["content"] = entry.corrected_content
+                        else:
+                            logger.warning(
+                                f"LLM returned out-of-bounds index {idx} for room {room_id} "
+                                f"(expected {sub_start}-{sub_end - 1})"
+                            )
+
+                    logger.info(
+                        f"Chunk {sub_start}->{sub_end - 1} for room {room_id}: "
+                        f"corrected {len(result.entries)}/{sub_end - sub_start} messages"
+                    )
+
+                except SPLITTABLE_EXCEPTIONS as e:
+                    if sub_end - sub_start > 1 and depth < MAX_SPLIT_DEPTH:
+                        mid = (sub_start + sub_end) // 2
                         logger.warning(
-                            f"LLM returned out-of-bounds index {idx} for room {room_id} "
-                            f"(expected {start_idx}-{end_idx - 1})"
+                            f"Chunk {sub_start}->{sub_end - 1} for room {room_id} failed ({e}). "
+                            f"Splitting into {sub_start}->{mid - 1} and {mid}->{sub_end - 1} "
+                            f"(depth {depth + 1}/{MAX_SPLIT_DEPTH})."
                         )
+                        pending_ranges.append((mid, sub_end, depth + 1))
+                        pending_ranges.append((sub_start, mid, depth + 1))
+                        continue
+                    logger.warning(f"Failed to correct chunk {sub_start}->{sub_end - 1} for room {room_id}: {e}")
+                    raise
 
-                logger.info(
-                    f"Chunk {start_idx}->{end_idx - 1} for room {room_id}: "
-                    f"corrected {len(result.entries)}/{end_idx - start_idx} messages"
+                except Exception as e:
+                    logger.warning(f"Failed to correct chunk {sub_start}->{sub_end - 1} for room {room_id}: {e}")
+                    raise
+
+                # ── Flush progress after each successful chunk ──────────────
+                chunk_progress = {
+                    "last_corrected_idx": sub_end - 1,
+                    "status": "in_progress",
+                    "updated_at": datetime.now(UTC).isoformat(),
+                }
+                flushed = await self.pg_summary_repo.flush_correction_progress(
+                    room_id, corrected_messages, chunk_progress,
                 )
+                if not flushed:
+                    logger.warning(
+                        f"Failed to flush progress at chunk {sub_start}->{sub_end - 1} for room {room_id}"
+                    )
+                    raise RuntimeError(f"DB flush failed at chunk ending idx {sub_end - 1}")
 
-            except Exception as e:
-                logger.warning(f"Failed to correct chunk {start_idx}->{end_idx - 1} for room {room_id}: {e}")
-                raise
+                logger.info(f"✅ Flushed chunk {sub_start}->{sub_end - 1} for room {room_id}")
 
-            # ── Flush progress after each successful chunk ──────────────
-            chunk_progress = {
-                "last_corrected_idx": end_idx - 1,
-                "status": "in_progress",
-                "updated_at": datetime.now(UTC).isoformat(),
-            }
-            flushed = await self.pg_summary_repo.flush_correction_progress(
-                room_id, corrected_messages, chunk_progress,
-            )
-            if not flushed:
-                logger.warning(f"Failed to flush progress at chunk {start_idx}->{end_idx - 1} for room {room_id}")
-                raise RuntimeError(f"DB flush failed at chunk ending idx {end_idx - 1}")
-
-            logger.info(f"✅ Flushed chunk {start_idx}->{end_idx - 1} for room {room_id}")
             start_idx = end_idx
 
         # ── Mark completed ──────────────────────────────────────────────

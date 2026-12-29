@@ -6,7 +6,9 @@ from pydantic import BaseModel
 from orchestrator_service.config.application_config import LLMConfig
 from orchestrator_service.services.llm.base_llm_service import BaseLLMService
 from orchestrator_service.utils.llm_utils import extract_json_from_llm
+from orchestrator_service.utils.logger import get_logger
 
+logger = get_logger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 
@@ -30,6 +32,7 @@ class MezonLLMService(BaseLLMService):
         timeout: int,
         room_id: str | None = None,
     ) -> T:
+        room_tag = f"[Room: {room_id}] " if room_id else ""
         response = await self.client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": prompt}],
@@ -38,10 +41,31 @@ class MezonLLMService(BaseLLMService):
             timeout=timeout,
             response_format={"type": "json_object"},
         )
-        raw_text = response.choices[0].message.content
+        if not response.choices:
+            logger.warning(
+                f"{room_tag}Mezon LLM returned empty choices: model={model}, "
+                f"usage={getattr(response, 'usage', None)}, prompt_chars={len(prompt)}"
+            )
+            raise ValueError("Empty response choices from Mezon LLM")
+
+        choice = response.choices[0]
+        finish_reason = getattr(choice, "finish_reason", None)
+        refusal = getattr(choice.message, "refusal", None)
+        usage = getattr(response, "usage", None)
+        raw_text = choice.message.content
 
         if not raw_text:
+            logger.warning(
+                f"{room_tag}Empty response text from Mezon LLM: model={model}, finish_reason={finish_reason}, "
+                f"refusal={refusal}, usage={usage}, prompt_chars={len(prompt)}"
+            )
             raise ValueError("Empty response text from Mezon LLM")
+
+        if finish_reason == "length":
+            logger.warning(
+                f"{room_tag}Mezon LLM response truncated (finish_reason=length): model={model}, "
+                f"usage={usage}, prompt_chars={len(prompt)}, response_chars={len(raw_text)}"
+            )
 
         parsed_json = extract_json_from_llm(raw_text, room_id=room_id)
         return response_model.model_validate(parsed_json)

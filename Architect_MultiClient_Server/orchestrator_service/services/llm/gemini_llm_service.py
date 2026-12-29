@@ -75,7 +75,15 @@ class GeminiLLMService(BaseLLMService):
                 logger.warning(f"{room_tag}Gemini rate-limited (model={model}): server retryDelay={retry_delay}s")
             raise
 
-        if response.text is None:
+        if not response.text:
+            room_tag = f"[Room: {room_id}] " if room_id else ""
+            candidates = getattr(response, "candidates", None) or []
+            finish_reason = getattr(candidates[0], "finish_reason", None) if candidates else None
+            usage_metadata = getattr(response, "usage_metadata", None)
+            logger.warning(
+                f"{room_tag}Empty response text from Gemini API: model={model}, finish_reason={finish_reason}, "
+                f"usage_metadata={usage_metadata}, prompt_chars={len(prompt)}"
+            )
             raise ValueError("Empty response text from Gemini API")
         parsed_json = extract_json_from_llm(response.text, room_id=room_id)
         return response_model.model_validate(parsed_json)
