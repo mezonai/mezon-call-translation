@@ -31,6 +31,17 @@ def extract_json_from_llm(raw_text: str, room_id: str | None = None) -> dict[str
     # Remove null
     raw = raw.replace("\x00", "")
 
+    # Strip common wrappers before direct JSON parse (<think>, <escape>, full markdown fence)
+    raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+    raw = re.sub(r"^\s*</?escape>\s*", "", raw)
+    raw = re.sub(r"\s*</?escape>\s*$", "", raw)
+    fence_match = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", raw, flags=re.DOTALL)
+    if fence_match:
+        raw = fence_match.group(1).strip()
+
+    if not raw:
+        raise ValueError("Empty LLM output")
+
     # 1) Direct JSON parse
     try:
         return json.loads(raw, strict=False)  # type: ignore[no-any-return]
