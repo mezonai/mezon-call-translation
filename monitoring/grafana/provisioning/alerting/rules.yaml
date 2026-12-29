@@ -1,0 +1,29 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: service-errors
+    folder: Mezon Call
+    interval: 1m
+    rules:
+      - uid: service-error-logs
+        title: Service logged errors
+        condition: B
+        for: 0s
+        noDataState: OK # no ERROR lines is the normal case
+        execErrState: Error # Loki unreachable must alert
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: sum by (service, env) (count_over_time({level=~"ERROR|CRITICAL"}[5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }

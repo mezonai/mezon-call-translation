@@ -1,0 +1,7 @@
+apiVersion: 1
+datasources:
+  - name: Loki
+    uid: loki # referenced by alerting/rules.yaml
+    type: loki
+    access: proxy
+    url: $LOKI_URL

@@ -1,0 +1,9 @@
+# Replaces the whole notification policy tree of the org. Merge by hand on a Grafana that already has policies.
+apiVersion: 1
+policies:
+  - orgId: 1
+    receiver: mezon
+    group_by: [alertname, service, env]
+    group_wait: 10s
+    group_interval: 1m
+    repeat_interval: 4h

@@ -1,0 +1,15 @@
+# Mezon webhook body: {"type": "hook", "message": {"t": "..."}}, as in orchestrator_service/utils/notification_log_handler.py.
+# No dollar signs here: Grafana replaces them with environment variables.
+# Log text is left out on purpose, it can contain meeting content.
+apiVersion: 1
+templates:
+  - orgId: 1
+    name: mezon
+    template: |
+      {{ define "mezon.text" -}}
+      {{ if eq .Status "firing" }}🚫 FIRING{{ else }}✅ RESOLVED{{ end }} · {{ if .CommonLabels.service }}{{ .CommonLabels.service }} ({{ .CommonLabels.env }}){{ else }}{{ .CommonLabels.alertname }}{{ end }}
+      {{ if not .CommonLabels.service }}{{ if eq .Status "firing" }}Rule could not be evaluated{{ else }}Rule is evaluated again{{ end }}: {{ .CommonLabels.rulename }}{{ else if eq .Status "firing" }}{{ .CommonLabels.alertname }}: {{ (index .Alerts 0).Values.A }} in the last 5 minutes{{ else }}No errors in the last 5 minutes{{ end }}
+      {{- end }}
+      {{ define "mezon.payload" -}}
+      {{ coll.Dict "type" "hook" "message" (coll.Dict "t" (tmpl.Exec "mezon.text" .)) | data.ToJSON }}
+      {{- end }}

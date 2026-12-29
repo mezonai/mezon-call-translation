@@ -1,0 +1,39 @@
+// Reads service log files and sends them to Loki.
+// Keep labels to service, env and level: ids such as room_id create one stream each and slow Loki down.
+
+local.file_match "orchestrator" {
+  path_targets = [{
+    __path__ = "/logs/mezon-orchestrator-service.log",
+    service  = "orchestrator",
+    env      = sys.env("DEPLOY_ENV"),
+  }]
+}
+
+loki.source.file "app" {
+  targets    = local.file_match.orchestrator.targets
+  forward_to = [loki.process.app.receiver]
+}
+
+loki.process "app" {
+  // A new entry starts with a timestamp; other lines (tracebacks) belong to the entry above.
+  stage.multiline {
+    firstline     = "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} \\|"
+    max_wait_time = "3s"
+  }
+
+  stage.regex {
+    expression = "^\\S+ \\S+ \\| (?P<level>[A-Z]+) \\|"
+  }
+
+  stage.labels {
+    values = { level = "" }
+  }
+
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = sys.env("LOKI_URL") + "/loki/api/v1/push"
+  }
+}
