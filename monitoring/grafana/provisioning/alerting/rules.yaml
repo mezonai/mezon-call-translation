@@ -5,6 +5,7 @@ groups:
     folder: Mezon Call
     interval: 1m
     rules:
+      # One alert per module, so a new error is not hidden by one that is already firing
       - uid: service-error-logs
         title: Service logged errors
         condition: B
@@ -18,7 +19,66 @@ groups:
             model:
               refId: A
               queryType: instant
-              expr: sum by (service, env) (count_over_time({level=~"ERROR|CRITICAL"}[5m]))
+              expr: >-
+                sum by (service, env, module) (count_over_time({level=~"ERROR|CRITICAL"}
+                | regexp `^\S+ \S+ \| \w+ \| (?:orchestrator_service\.(?:\w+\.)*)?(?P<module>[\w.]+) \|` [5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+
+  - orgId: 1
+    name: service-health
+    folder: Mezon Call
+    interval: 30s
+    rules:
+      - uid: service-not-responding
+        title: Service not responding
+        condition: B
+        for: 2m # a normal restart is shorter
+        noDataState: NoData # alerts: Alloy or Prometheus is broken, nobody is watching
+        execErrState: Error
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: max by (service, env, check) (probe_success{check="alive"})
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: lt, params: [1] }
+
+      # 1 only when the dependency fails while the service itself answers,
+      # so a dead service sends one alert instead of three
+      - uid: service-dependency-down
+        title: Service dependency down
+        condition: B
+        for: 2m
+        noDataState: OK # covered by the rule above
+        execErrState: OK
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: >-
+                (1 - max by (service, env, check) (probe_success{check!="alive"}))
+                * on (service, env) group_left () max by (service, env) (probe_success{check="alive"})
           - refId: B
             datasourceUid: __expr__
             model:

@@ -3,7 +3,7 @@ apiVersion: 1
 policies:
   - orgId: 1
     receiver: mezon
-    group_by: [alertname, service, env]
+    group_by: [alertname, service, env, check, module]
     group_wait: 10s
     group_interval: 1m
     repeat_interval: 4h

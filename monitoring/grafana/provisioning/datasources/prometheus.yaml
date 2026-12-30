@@ -1,0 +1,7 @@
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus # referenced by alerting/rules.yaml
+    type: prometheus
+    access: proxy
+    url: $PROMETHEUS_URL

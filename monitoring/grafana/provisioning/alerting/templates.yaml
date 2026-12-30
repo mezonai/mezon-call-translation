@@ -7,9 +7,26 @@ templates:
     name: mezon
     template: |
       {{ define "mezon.text" -}}
-      {{ if eq .Status "firing" }}🚫 FIRING{{ else }}✅ RESOLVED{{ end }} · {{ if .CommonLabels.service }}{{ .CommonLabels.service }} ({{ .CommonLabels.env }}){{ else }}{{ .CommonLabels.alertname }}{{ end }}
-      {{ if not .CommonLabels.service }}{{ if eq .Status "firing" }}Rule could not be evaluated{{ else }}Rule is evaluated again{{ end }}: {{ .CommonLabels.rulename }}{{ else if eq .Status "firing" }}{{ .CommonLabels.alertname }}: {{ (index .Alerts 0).Values.A }} in the last 5 minutes{{ else }}No errors in the last 5 minutes{{ end }}
+      {{ if eq .Status "firing" }}🚫 FIRING{{ else }}✅ RESOLVED{{ end }} · {{ if .CommonLabels.service }}{{ .CommonLabels.service }} ({{ .CommonLabels.env }}){{ else }}monitoring{{ end }}
+      {{ if eq .Status "firing" }}{{ template "mezon.firing" . }}{{ else }}{{ template "mezon.resolved" . }}{{ end }}
       {{- end }}
+
+      {{ define "mezon.firing" -}}
+      {{ if not .CommonLabels.service }}No data or query failed ({{ .CommonLabels.alertname }}), alerts may be missing: {{ range .Alerts }}{{ .Labels.rulename }}. {{ end }}
+      {{- else if eq .CommonLabels.check "alive" }}Not responding for 2 minutes
+      {{- else if .CommonLabels.check }}Cannot reach {{ .CommonLabels.check }}
+      {{- else }}{{ or .CommonLabels.module "unknown module" }}: {{ (index .Alerts 0).Values.A }} errors in the last 5 minutes
+      {{- end }}
+      {{- end }}
+
+      {{ define "mezon.resolved" -}}
+      {{ if not .CommonLabels.service }}Monitoring works again: {{ range .Alerts }}{{ .Labels.rulename }}. {{ end }}
+      {{- else if eq .CommonLabels.check "alive" }}Responding again
+      {{- else if .CommonLabels.check }}{{ .CommonLabels.check }} is reachable again
+      {{- else }}{{ or .CommonLabels.module "unknown module" }}: no errors in the last 5 minutes
+      {{- end }}
+      {{- end }}
+
       {{ define "mezon.payload" -}}
       {{ coll.Dict "type" "hook" "message" (coll.Dict "t" (tmpl.Exec "mezon.text" .)) | data.ToJSON }}
       {{- end }}

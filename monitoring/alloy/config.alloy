@@ -1,4 +1,4 @@
-// Reads service log files and sends them to Loki.
+// Reads service log files into Loki, and polls health endpoints into Prometheus.
 // Keep labels to service, env and level: ids such as room_id create one stream each and slow Loki down.
 
 local.file_match "orchestrator" {
@@ -35,5 +35,54 @@ loki.process "app" {
 loki.write "default" {
   endpoint {
     url = sys.env("LOKI_URL") + "/loki/api/v1/push"
+  }
+}
+
+// probe_success is 1 when the endpoint answers 2xx within 5 seconds, otherwise 0.
+prometheus.exporter.blackbox "health" {
+  config = "{ modules: { http_2xx: { prober: http, timeout: 5s, http: { preferred_ip_protocol: ip4 } } } }"
+
+  target {
+    name    = "orchestrator_alive"
+    address = sys.env("ORCHESTRATOR_URL") + "/health"
+    module  = "http_2xx"
+    labels  = { service = "orchestrator", env = sys.env("DEPLOY_ENV"), check = "alive" }
+  }
+
+  target {
+    name    = "orchestrator_redis"
+    address = sys.env("ORCHESTRATOR_URL") + "/health/redis"
+    module  = "http_2xx"
+    labels  = { service = "orchestrator", env = sys.env("DEPLOY_ENV"), check = "redis" }
+  }
+
+  target {
+    name    = "orchestrator_postgres"
+    address = sys.env("ORCHESTRATOR_URL") + "/health/postgres"
+    module  = "http_2xx"
+    labels  = { service = "orchestrator", env = sys.env("DEPLOY_ENV"), check = "postgres" }
+  }
+}
+
+prometheus.scrape "health" {
+  targets         = prometheus.exporter.blackbox.health.targets
+  scrape_interval = "30s"
+  forward_to      = [prometheus.relabel.health.receiver]
+}
+
+// The exporter returns about 20 metrics per probe, the alerts only need this one.
+prometheus.relabel "health" {
+  rule {
+    source_labels = ["__name__"]
+    regex         = "probe_success"
+    action        = "keep"
+  }
+
+  forward_to = [prometheus.remote_write.default.receiver]
+}
+
+prometheus.remote_write "default" {
+  endpoint {
+    url = sys.env("PROMETHEUS_URL") + "/api/v1/write"
   }
 }
