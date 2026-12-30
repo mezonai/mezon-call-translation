@@ -357,12 +357,18 @@ class SummaryService:
                 and (current_start_time - last_end_time) <= 3.0
             ):
                 turns[-1]["content"] += f" {text}"
+                turns[-1]["end_ns"] = str(seg["end_timestamp"])
             else:
                 dt = datetime.fromtimestamp(current_start_time)
                 turns.append({
                     "timestamp": dt.strftime("%H:%M:%S"),
                     "participant_id": participant_id,
                     "content": text,
+                    # Absolute epoch nanoseconds, as strings: they exceed 2^53, so JSON
+                    # numbers would lose precision in JS. Position of the turn in the room's
+                    # full-audio.ogg = start_ns - rooms.full_audio_info.start_ns.
+                    "start_ns": str(seg["timestamp"]),
+                    "end_ns": str(seg["end_timestamp"]),
                 })
 
             last_end_time = current_end_time

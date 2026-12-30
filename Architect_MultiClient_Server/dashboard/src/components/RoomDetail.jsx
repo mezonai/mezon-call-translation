@@ -10,6 +10,7 @@ import {
 import { formatDate } from '../utils/datetime';
 import { getStatusBadge } from '../utils/display';
 import MultilineText from './ui/MultilineText';
+import FullAudioTranscript from './FullAudioTranscript';
 
 const RoomDetail = () => {
   const { roomId } = useParams();
@@ -311,30 +312,11 @@ const RoomDetail = () => {
             <div className="space-y-4">
               <h3 className="text-lg font-semibold text-gray-900">Full Transcript</h3>
               {summary && summary.messages && summary.messages.length > 0 ? (
-                <div className="border border-gray-200 rounded-lg p-6">
-                  <div className="bg-gray-50 rounded p-4 max-h-[600px] overflow-y-auto">
-                    <div className="space-y-1">
-                      {summary.messages.map((item, idx) => (
-                        <div key={idx}>
-                          {/* Header with timestamp and participant_id */}
-                          <div className="flex items-center gap-3 px-3 py-2 bg-blue-50 border-l-4 border-blue-500 mt-3">
-                            <span className="px-2 py-0.5 bg-blue-600 text-white rounded text-xs font-semibold font-mono">
-                              {item.timestamp}
-                            </span>
-                            <span className="font-bold text-gray-900 text-sm">
-                              {participantLabel(item.participant_id)}
-                            </span>
-                          </div>
-
-                          {/* Content - simple style */}
-                          <div className="px-3 py-1 text-gray-700 leading-relaxed whitespace-pre-wrap">
-                            {item.content}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
+                <FullAudioTranscript
+                  messages={summary.messages}
+                  fullAudioInfo={summary.full_audio_info}
+                  participantLabel={participantLabel}
+                />
               ) : (
                 <div className="text-center py-12 bg-gray-50 rounded-lg border border-gray-200">
                   <p className="text-gray-500">No transcript available for this room</p>
