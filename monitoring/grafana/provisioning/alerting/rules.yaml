@@ -21,7 +21,37 @@ groups:
               queryType: instant
               expr: >-
                 sum by (service, env, module) (count_over_time({level=~"ERROR|CRITICAL"}
+                !~ `(Recording failed|Recording truncated|Room audio mix failed)[^:]*: room_id=`
                 | regexp `^\S+ \S+ \| \w+ \| (?:orchestrator_service\.(?:\w+\.)*)?(?P<module>[\w.]+) \|` [5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+
+      # One alert per room, left out of the rule above. Finds the log lines by their wording in
+      # recording_event_service.py, which tests/test_room_error_logs.py keeps in step with this
+      - uid: service-recording-errors
+        title: Recording problem
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: OK # covered by the rule above
+        labels: { check: recording }
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: >-
+                sum by (service, env, problem, room_id) (count_over_time({service="orchestrator", level="ERROR"}
+                |~ `(Recording failed|Recording truncated|Room audio mix failed)[^:]*: room_id=`
+                | regexp `(?P<problem>Recording failed|Recording truncated|Room audio mix failed)[^:]*: room_id=(?P<room_id>[\w-]+)` [5m]))
           - refId: B
             datasourceUid: __expr__
             model:

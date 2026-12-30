@@ -1,4 +1,4 @@
-# Mezon webhook body: {"type": "hook", "message": {"t": "..."}}, as in orchestrator_service/utils/notification_log_handler.py.
+# Mezon webhook body: {"type": "hook", "message": {"t": "..."}}.
 # No dollar signs here: Grafana replaces them with environment variables.
 # Log text is left out on purpose, it can contain meeting content.
 apiVersion: 1
@@ -15,6 +15,10 @@ templates:
       {{ if not .CommonLabels.service }}No data or query failed ({{ .CommonLabels.alertname }}), alerts may be missing: {{ range .Alerts }}{{ .Labels.rulename }}. {{ end }}
       {{- else if eq .CommonLabels.check "alive" }}Not responding for 2 minutes
       {{- else if eq .CommonLabels.check "restarts" }}Crashed and restarted 3 or more times in 10 minutes
+      {{- else if eq .CommonLabels.check "recording" }}{{ .CommonLabels.problem }}, room {{ .CommonLabels.room_id }}
+      {{- if eq .CommonLabels.problem "Room audio mix failed" }}
+      Retry: POST /api/v2/rooms/id/{{ .CommonLabels.room_id }}/retry-full-audio
+      {{- end }}
       {{- else if .CommonLabels.check }}Cannot reach {{ .CommonLabels.check }}
       {{- else }}{{ or .CommonLabels.module "unknown module" }}: {{ (index .Alerts 0).Values.A }} errors in the last 5 minutes
       {{- end }}

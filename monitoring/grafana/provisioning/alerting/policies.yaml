@@ -7,3 +7,7 @@ policies:
     group_wait: 10s
     group_interval: 1m
     repeat_interval: 4h
+    routes:
+      - receiver: mezon-events
+        object_matchers: [[check, "=", recording]]
+        group_by: [alertname, service, env, problem, room_id]
