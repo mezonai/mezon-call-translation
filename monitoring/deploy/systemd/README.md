@@ -2,7 +2,10 @@
 
 Installs Grafana, Loki, Prometheus and Alloy next to the orchestrator on one Ubuntu server, without Docker. Tested on Ubuntu 22.04 (x86_64).
 
-For a server that has **no Grafana yet**. On one that already has it, do not follow this guide as is: `policies.yaml` replaces all existing notification policies.
+For a server that has **no Grafana yet**. Do not copy these files into a Grafana that is already in use:
+
+- `datasources/prometheus.yaml` stops Grafana from starting if it already has a data source named "Prometheus" with another uid.
+- `policies.yaml` replaces all existing notification policies.
 
 ## Before you start
 
@@ -10,11 +13,11 @@ For a server that has **no Grafana yet**. On one that already has it, do not fol
   ```bash
   curl -i http://127.0.0.1:8002/health    # must say 200
   ```
-- Ports 3002, 3100, 9090, 9095 and 12345 must be free. This must print nothing:
+- Ports 3300, 3100, 9090, 9095 and 12345 must be free. This must print nothing:
   ```bash
-  ss -ltn | grep -E ':(3002|3100|9090|9095|12345) '
+  ss -ltn | grep -E ':(3300|3100|9090|9095|12345) '
   ```
-  If 3002 is taken, set another `GF_SERVER_HTTP_PORT` in step 2.
+  If 3300 is taken, set another `GF_SERVER_HTTP_PORT` in step 2.
 - About 2 GB of free disk space and 1 GB of available memory: `df -h /` and `free -h`. The programs take 1.2 GB on disk and about 700 MB of memory together.
 
 Run everything below from the `monitoring/` folder of the repository, on the server.
@@ -93,12 +96,12 @@ sudo systemctl restart prometheus loki alloy grafana-server
 The first start of Grafana creates its database and can take a few minutes. Wait until this prints `"database": "ok"`:
 
 ```bash
-curl -s http://127.0.0.1:3002/api/health
+curl -s http://127.0.0.1:3300/api/health
 ```
 
 ```bash
 systemctl is-active prometheus loki alloy grafana-server    # active, 4 times
-ss -ltn | grep -E ':(3002|3100|9090|9095|12345) '           # every line shows 127.0.0.1
+ss -ltn | grep -E ':(3300|3100|9090|9095|12345) '           # every line shows 127.0.0.1
 ```
 
 This must print one line each for `alive`, `redis`, `postgres` and `restarts`:
@@ -108,10 +111,10 @@ curl -sG http://127.0.0.1:9090/api/v1/query --data-urlencode 'query={__name__=~"
   | grep -o '"check":"[a-z]*"'
 ```
 
-Grafana only listens on the server itself. Open a tunnel **from your own computer**, keep it running, then go to http://localhost:3002 (user `admin`):
+Grafana only listens on the server itself. Open a tunnel **from your own computer**, keep it running, then go to http://localhost:3300 (user `admin`):
 
 ```bash
-ssh -L 3002:127.0.0.1:3002 <user>@<server>
+ssh -L 3300:127.0.0.1:3300 <user>@<server>
 ```
 
 - **Logs**: Explore, data source Loki, query `{service="orchestrator"}`. Add `source="journal"` for the output of a failed start.

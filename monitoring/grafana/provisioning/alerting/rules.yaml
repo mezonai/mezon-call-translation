@@ -104,7 +104,7 @@ groups:
               refId: A
               instant: true
               range: false
-              expr: max by (service, env, check) (increase(node_systemd_service_restart_total[10m]))
+              expr: max by (service, env, check) (increase(node_systemd_service_restart_total{check="restarts"}[10m]))
           - refId: B
             datasourceUid: __expr__
             model:
