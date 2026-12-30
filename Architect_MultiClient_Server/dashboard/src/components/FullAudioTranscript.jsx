@@ -21,7 +21,8 @@ const fullAudioUnavailableMessage = (info) => {
 /**
  * Transcript turns synced with the room's mixed audio: every turn being spoken is highlighted
  * (several, all the same way, when people talk over each other; none in a silence) and the
- * first of them is scrolled into view; clicking a turn seeks the audio there and plays.
+ * first of them is scrolled into view; clicking a turn's header (time + speaker) seeks the
+ * audio there and plays. Only the header is clickable so the text stays free to select/copy.
  */
 const FullAudioTranscript = ({ messages, fullAudioInfo, participantLabel }) => {
   const audioRef = useRef(null);
@@ -123,21 +124,25 @@ const FullAudioTranscript = ({ messages, fullAudioInfo, participantLabel }) => {
               <div
                 key={idx}
                 ref={(el) => { itemRefs.current[idx] = el; }}
-                onClick={seekable ? () => seekTo(idx) : undefined}
-                onKeyDown={seekable ? (e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    seekTo(idx);
-                  }
-                } : undefined}
-                role={seekable ? 'button' : undefined}
-                tabIndex={seekable ? 0 : undefined}
                 aria-current={isActive ? 'true' : undefined}
-                title={seekable ? 'Phát audio tổng từ đây' : undefined}
-                className={`rounded transition-colors ${seekable ? 'cursor-pointer hover:bg-white' : ''} ${isActive ? 'bg-amber-50' : ''}`}
+                className={`rounded transition-colors ${isActive ? 'bg-amber-50' : ''}`}
               >
-                {/* Header with timestamp and participant_id */}
-                <div className={`flex items-center gap-3 px-3 py-2 border-l-4 mt-3 ${headerTone}`}>
+                {/* Header with timestamp and participant_id -- the only clickable part */}
+                <div
+                  onClick={seekable ? () => seekTo(idx) : undefined}
+                  onKeyDown={seekable ? (e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      // Handled here: don't let the transcript box take it as the user scrolling.
+                      e.stopPropagation();
+                      seekTo(idx);
+                    }
+                  } : undefined}
+                  role={seekable ? 'button' : undefined}
+                  tabIndex={seekable ? 0 : undefined}
+                  title={seekable ? 'Phát audio tổng từ đây' : undefined}
+                  className={`flex items-center gap-3 px-3 py-2 border-l-4 mt-3 ${headerTone} ${seekable ? 'cursor-pointer hover:brightness-95' : ''}`}
+                >
                   <span className="px-2 py-0.5 bg-blue-600 text-white rounded text-xs font-semibold font-mono">
                     {item.timestamp}
                   </span>
