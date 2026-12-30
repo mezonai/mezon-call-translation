@@ -33,7 +33,8 @@ Tested with Grafana 12.3.3, Loki 3.5.0, Prometheus 3.5.0 and Alloy 1.8.0, under 
 | `prometheus/prometheus.yml` | Empty on purpose, Alloy sends the metrics |
 | `grafana/provisioning/datasources/` | Connects Grafana to Loki and Prometheus |
 | `grafana/provisioning/alerting/` | Alert rules, Mezon message, where and how often to send |
-| `deploy/systemd/` | [Server installation guide](deploy/systemd/README.md) and systemd files |
+| `deploy/systemd/` | [Guide for a server without Grafana](deploy/systemd/README.md) (Ubuntu) and systemd files |
+| `deploy/existing-grafana/` | [Guide for a server that already runs Grafana and Prometheus](deploy/existing-grafana/README.md) (CentOS 8), with its own copy of the alert rules |
 
 ## Settings
 
@@ -48,11 +49,12 @@ Tested with Grafana 12.3.3, Loki 3.5.0, Prometheus 3.5.0 and Alloy 1.8.0, under 
 
 - The orchestrator sends no alerts itself. A server that runs it without this monitoring gets no error messages.
 - Log text is not included in alerts because it can contain meeting content. Read it in Grafana, Explore.
-- `policies.yaml` replaces the organisation's whole notification policy tree. On a Grafana that already has policies, merge it by hand.
+- `policies.yaml` replaces the organisation's whole notification policy tree. On a Grafana that is already in use, follow `deploy/existing-grafana/` instead, it does not need this file.
 - The line number in an alert belongs to the version that runs on the server, which can be older than the code you have open.
 - The Mezon message needs Grafana 12 or later (custom webhook payload).
 - Grafana applies notification changes every 60 seconds. Until then alerts still go to the previous address.
 
 ## Install on a server
 
-Follow [deploy/systemd/README.md](deploy/systemd/README.md).
+- Without Grafana: [deploy/systemd/README.md](deploy/systemd/README.md)
+- With Grafana and Prometheus already running: [deploy/existing-grafana/README.md](deploy/existing-grafana/README.md)

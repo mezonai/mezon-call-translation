@@ -1,0 +1,245 @@
+# Alert rules for a Grafana that is already in use. Same queries as grafana/provisioning/alerting/rules.yaml,
+# change both files together. The differences:
+# - The Prometheus data source is the existing one, its uid comes from PROMETHEUS_DATASOURCE_UID.
+# - Every rule names its contact point itself, so the existing notification policies are not touched.
+# - "Loki not answering" is a rule of its own: the error rules never send RESOLVED, this one must.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: service-errors
+    folder: Mezon Call
+    interval: 1m
+    rules:
+      # One alert per line of code and room, so a new error is not hidden by one that is already firing.
+      # group_by puts all alerts of a module into one message.
+      # The line number comes from the log format in the orchestrator's utils/logger.py
+      - uid: service-error-logs
+        title: Service logged errors
+        condition: B
+        notification_settings:
+          receiver: mezon-events
+          group_by: [alertname, grafana_folder, service, env, module]
+          group_wait: 10s
+          group_interval: 1m
+          repeat_interval: 1h
+        for: 0s
+        noDataState: OK # no ERROR lines is the normal case
+        execErrState: Error # a failing query must not look like "no errors"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: >-
+                sum by (service, env, module, line, room_id) (count_over_time({level=~"ERROR|CRITICAL"}
+                !~ `(Recording failed|Recording truncated|Room audio mix failed)[^:]*: room_id=`
+                | regexp `^\S+ \S+ \| \w+ \| (?:orchestrator_service\.(?:\w+\.)*)?(?P<module>[\w.]+)(?::(?P<line>\d+))? \|`
+                | regexp `^[^\n]*?room[^\n]*?(?P<room_id>[0-9a-f]{8}-[0-9a-f-]{27})` [5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+
+      # One alert per room, left out of the rule above. Finds the log lines by their wording in
+      # recording_event_service.py, which tests/test_room_error_logs.py keeps in step with this
+      - uid: service-recording-errors
+        title: Recording problem
+        condition: B
+        notification_settings:
+          receiver: mezon-events
+          group_by: [alertname, grafana_folder, service, env, problem, room_id]
+          group_wait: 10s
+          group_interval: 1m
+          repeat_interval: 4h
+        for: 0s
+        noDataState: OK
+        execErrState: OK # covered by "Loki not answering"
+        labels: { check: recording }
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: >-
+                sum by (service, env, problem, room_id) (count_over_time({service="orchestrator", level="ERROR"}
+                |~ `(Recording failed|Recording truncated|Room audio mix failed)[^:]*: room_id=`
+                | regexp `(?P<problem>Recording failed|Recording truncated|Room audio mix failed)[^:]*: room_id=(?P<room_id>[\w-]+)` [5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+
+  - orgId: 1
+    name: service-health
+    folder: Mezon Call
+    interval: 30s
+    rules:
+      # Never above the threshold: it only alerts when the query itself fails
+      - uid: loki-not-answering
+        title: Loki not answering
+        condition: B
+        notification_settings:
+          receiver: mezon
+          group_by: [alertname, grafana_folder, service, env, check]
+          group_wait: 10s
+          group_interval: 1m
+          repeat_interval: 4h
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: sum(count_over_time({service="orchestrator"} [5m])) or vector(0)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: lt, params: [0] }
+
+      - uid: service-not-responding
+        title: Service not responding
+        condition: B
+        notification_settings:
+          receiver: mezon
+          group_by: [alertname, grafana_folder, service, env, check]
+          group_wait: 10s
+          group_interval: 1m
+          repeat_interval: 4h
+        for: 2m # a normal restart is shorter
+        noDataState: NoData # alerts: Alloy or Prometheus is broken, nobody is watching
+        execErrState: Error
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: $PROMETHEUS_DATASOURCE_UID
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: max by (service, env, check) (probe_success{check="alive"})
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: lt, params: [1] }
+
+      # 1 only when the dependency fails while the service itself answers,
+      # so a dead service sends one alert instead of three
+      - uid: service-dependency-down
+        title: Service dependency down
+        condition: B
+        notification_settings:
+          receiver: mezon
+          group_by: [alertname, grafana_folder, service, env, check]
+          group_wait: 10s
+          group_interval: 1m
+          repeat_interval: 4h
+        for: 2m
+        noDataState: OK # covered by the rule above
+        execErrState: OK
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: $PROMETHEUS_DATASOURCE_UID
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: >-
+                (1 - max by (service, env, check) (probe_success{check!="alive"}))
+                * on (service, env) group_left () max by (service, env) (probe_success{check="alive"})
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+
+      # Without this, an unreadable or missing log file only means that no error alert ever comes
+      - uid: service-log-unreadable
+        title: Log file not readable
+        condition: B
+        notification_settings:
+          receiver: mezon
+          group_by: [alertname, grafana_folder, service, env, check]
+          group_wait: 10s
+          group_interval: 1m
+          repeat_interval: 4h
+        for: 5m
+        noDataState: OK # covered by "Service not responding"
+        execErrState: OK
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: $PROMETHEUS_DATASOURCE_UID
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: max by (service, env, check) (loki_source_file_files_active_total{check="log_file"})
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: lt, params: [1] }
+
+      # Catches a service that dies and is back before "not responding" fires.
+      # Restarts by hand are not counted. No data where systemd is not used.
+      - uid: service-restart-loop
+        title: Service keeps restarting
+        condition: B
+        notification_settings:
+          receiver: mezon
+          group_by: [alertname, grafana_folder, service, env, check]
+          group_wait: 10s
+          group_interval: 1m
+          repeat_interval: 4h
+        for: 0s
+        noDataState: OK
+        execErrState: OK
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: $PROMETHEUS_DATASOURCE_UID
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: max by (service, env, check) (increase(node_systemd_service_restart_total{check="restarts"}[10m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                # 3 restarts: increase() extrapolates, so it is not a whole number
+                - evaluator: { type: gt, params: [2.5] }

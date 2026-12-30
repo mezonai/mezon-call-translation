@@ -2,7 +2,7 @@
 
 Installs Grafana, Loki, Prometheus and Alloy next to the orchestrator on one Ubuntu server, without Docker. Tested on Ubuntu 22.04 (x86_64).
 
-For a server that has **no Grafana yet**. Do not copy these files into a Grafana that is already in use:
+For a server that has **no Grafana yet**. If it has one, use [../existing-grafana/README.md](../existing-grafana/README.md) instead. Do not copy these files into a Grafana that is already in use:
 
 - `datasources/prometheus.yaml` stops Grafana from starting if it already has a data source named "Prometheus" with another uid.
 - `policies.yaml` replaces all existing notification policies.
