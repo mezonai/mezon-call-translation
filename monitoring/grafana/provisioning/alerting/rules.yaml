@@ -5,7 +5,9 @@ groups:
     folder: Mezon Call
     interval: 1m
     rules:
-      # One alert per module, so a new error is not hidden by one that is already firing
+      # One alert per line of code and room, so a new error is not hidden by one that is already firing.
+      # policies.yaml puts all alerts of a module into one message.
+      # The line number comes from the log format in the orchestrator's utils/logger.py
       - uid: service-error-logs
         title: Service logged errors
         condition: B
@@ -20,9 +22,10 @@ groups:
               refId: A
               queryType: instant
               expr: >-
-                sum by (service, env, module) (count_over_time({level=~"ERROR|CRITICAL"}
+                sum by (service, env, module, line, room_id) (count_over_time({level=~"ERROR|CRITICAL"}
                 !~ `(Recording failed|Recording truncated|Room audio mix failed)[^:]*: room_id=`
-                | regexp `^\S+ \S+ \| \w+ \| (?:orchestrator_service\.(?:\w+\.)*)?(?P<module>[\w.]+) \|` [5m]))
+                | regexp `^\S+ \S+ \| \w+ \| (?:orchestrator_service\.(?:\w+\.)*)?(?P<module>[\w.]+)(?::(?P<line>\d+))? \|`
+                | regexp `^[^\n]*?room[^\n]*?(?P<room_id>[0-9a-f]{8}-[0-9a-f-]{27})` [5m]))
           - refId: B
             datasourceUid: __expr__
             model:
@@ -117,6 +120,31 @@ groups:
               expression: A
               conditions:
                 - evaluator: { type: gt, params: [0] }
+
+      # Without this, an unreadable or missing log file only means that no error alert ever comes
+      - uid: service-log-unreadable
+        title: Log file not readable
+        condition: B
+        for: 5m
+        noDataState: OK # covered by "Service not responding"
+        execErrState: OK
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: max by (service, env, check) (loki_source_file_files_active_total{check="log_file"})
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: lt, params: [1] }
 
       # Catches a service that dies and is back before "not responding" fires.
       # Restarts by hand are not counted. No data where systemd is not used.

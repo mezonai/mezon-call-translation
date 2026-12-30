@@ -12,6 +12,10 @@ local.file_match "orchestrator" {
 loki.source.file "app" {
   targets    = local.file_match.orchestrator.targets
   forward_to = [loki.process.app.receiver]
+
+  // First start only: errors that are already in the file are old, do not alert on them.
+  // After a restart Alloy continues where it stopped.
+  tail_from_end = true
 }
 
 loki.process "app" {
@@ -76,6 +80,41 @@ prometheus.relabel "health" {
     source_labels = ["__name__"]
     regex         = "probe_success"
     action        = "keep"
+  }
+
+  forward_to = [prometheus.remote_write.default.receiver]
+}
+
+// Alloy keeps running when it cannot read a log file. This is the only sign of it:
+// loki_source_file_files_active_total is then 0.
+prometheus.exporter.self "alloy" { }
+
+prometheus.scrape "log_file" {
+  targets         = prometheus.exporter.self.alloy.targets
+  scrape_interval = "30s"
+  forward_to      = [prometheus.relabel.log_file.receiver]
+}
+
+prometheus.relabel "log_file" {
+  rule {
+    source_labels = ["__name__"]
+    regex         = "loki_source_file_files_active_total"
+    action        = "keep"
+  }
+
+  rule {
+    target_label = "service"
+    replacement  = "orchestrator"
+  }
+
+  rule {
+    target_label = "env"
+    replacement  = sys.env("DEPLOY_ENV")
+  }
+
+  rule {
+    target_label = "check"
+    replacement  = "log_file"
   }
 
   forward_to = [prometheus.remote_write.default.receiver]

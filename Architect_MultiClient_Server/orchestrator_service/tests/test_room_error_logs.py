@@ -7,6 +7,7 @@ Unit tests: repositories, Redis and the LLM are mocked. The module loggers are
 mocked too, so nothing is written or sent.
 """
 
+import logging
 import re
 import unittest
 import uuid
@@ -20,6 +21,7 @@ from orchestrator_service.services.redis.redis_save_transcription_service import
 from orchestrator_service.services.summary_service import SummaryService
 from orchestrator_service.services.transcript_correction_service import TranscriptCorrectionService
 from orchestrator_service.utils.llm_utils import extract_json_from_llm
+from orchestrator_service.utils.logger import _shared_file_handler
 
 RECORDING_MODULE = "orchestrator_service.services.recording_event_service"
 SAVE_MODULE = "orchestrator_service.services.redis.redis_save_transcription_service"
@@ -33,6 +35,8 @@ TRACK_ID = "track-1"
 # Same text as in monitoring/grafana/provisioning/alerting/rules.yaml: the alert finds these
 # log lines by their wording and stops working, without any error, when it changes.
 RECORDING_ALERT = r"(Recording failed|Recording truncated|Room audio mix failed)[^:]*: room_id=([\w-]+)"
+ERROR_ALERT_MODULE = r"^\S+ \S+ \| \w+ \| (?:orchestrator_service\.(?:\w+\.)*)?(?P<module>[\w.]+)(?::(?P<line>\d+))? \|"
+ERROR_ALERT_ROOM = r"^[^\n]*?room[^\n]*?(?P<room_id>[0-9a-f]{8}-[0-9a-f-]{27})"
 
 
 def only_message(log_method: MagicMock) -> str:
@@ -94,7 +98,6 @@ class RecordingEventLogTest(unittest.IsolatedAsyncioTestCase):
         logger = await self.handle(recording_event("recording.completed", 3200, ("high_drop_rate",)))
 
         logger.error.assert_not_called()
-
 
 
 def save_service():  # type: ignore[no-untyped-def]
@@ -188,6 +191,20 @@ class TranscriptCorrectionLogTest(unittest.IsolatedAsyncioTestCase):
             await service.correct_transcript_for_room(ROOM_ID)
 
         logger.error.assert_not_called()
+
+
+class LogFormatTest(unittest.TestCase):
+    def test_error_alert_finds_module_line_and_room(self) -> None:
+        message = f"Failed to save room summary for room {ROOM_ID}: timeout"
+        record = logging.LogRecord(SUMMARY_MODULE, logging.ERROR, "summary_service.py", 227, message, None, None)
+
+        line = _shared_file_handler.format(record)
+
+        module = re.match(ERROR_ALERT_MODULE, line)
+        room = re.match(ERROR_ALERT_ROOM, line)
+        assert module and room
+        self.assertEqual(module.groupdict(), {"module": "summary_service", "line": "227"})
+        self.assertEqual(room["room_id"], ROOM_ID)
 
 
 class LlmUtilsLogTest(unittest.TestCase):

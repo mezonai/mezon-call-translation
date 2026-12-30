@@ -12,11 +12,14 @@ Only the orchestrator is covered so far.
 
 | Alert | Fires when |
 |---|---|
-| Service logged errors | A module logged ERROR in the last 5 minutes, one alert per module |
-| Recording problem | A recording failed or lost audio, or the room audio mix failed. One alert per room, no RESOLVED message because the recording stays broken |
+| Service logged errors | The service logged ERROR in the last 5 minutes. One message per module, with the line of code, and the room if the log has it. Every new combination of line and room sends a new message, an error that goes on is repeated after 1 hour |
+| Recording problem | A recording failed or lost audio, or the room audio mix failed. One alert per room |
 | Service not responding | `/health` failed for 2 minutes, or there is no monitoring data at all |
 | Service dependency down | `/health/redis` or `/health/postgres` failed for 2 minutes while the service itself answers |
 | Service keeps restarting | systemd restarted it 3 or more times in 10 minutes after a crash. Servers only |
+| Log file not readable | Alloy could not read the log file for 5 minutes: missing file, wrong path or no permission |
+
+The first two never send RESOLVED: no new error does not mean that the problem is repaired. The others send it when the check passes again.
 
 Tested with Grafana 12.3.3, Loki 3.5.0, Prometheus 3.5.0 and Alloy 1.8.0, under systemd on Ubuntu 22.04. Not deployed to a server yet.
 
@@ -46,6 +49,7 @@ Tested with Grafana 12.3.3, Loki 3.5.0, Prometheus 3.5.0 and Alloy 1.8.0, under 
 - The orchestrator sends no alerts itself. A server that runs it without this monitoring gets no error messages.
 - Log text is not included in alerts because it can contain meeting content. Read it in Grafana, Explore.
 - `policies.yaml` replaces the organisation's whole notification policy tree. On a Grafana that already has policies, merge it by hand.
+- The line number in an alert belongs to the version that runs on the server, which can be older than the code you have open.
 - The Mezon message needs Grafana 12 or later (custom webhook payload).
 - Grafana applies notification changes every 60 seconds. Until then alerts still go to the previous address.
 

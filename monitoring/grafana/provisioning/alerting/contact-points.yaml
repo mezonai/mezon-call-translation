@@ -11,7 +11,7 @@ contactPoints:
           payload:
             template: '{{ template "mezon.payload" . }}'
 
-  # One-off events: the alert closes after 5 minutes although nothing was repaired, so no RESOLVED message
+  # Logged errors: the alert closes after 5 minutes although nobody repaired anything, so no RESOLVED message
   - orgId: 1
     name: mezon-events
     receivers:

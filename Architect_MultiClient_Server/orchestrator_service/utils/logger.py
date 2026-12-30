@@ -74,7 +74,8 @@ def _create_shared_file_handler() -> TimedRotatingFileHandler:
     handler = _create_file_handler(service_log_path)
     handler.setFormatter(
         logging.Formatter(
-            "%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+            # monitoring/ reads this format: alerts show the module, the line and the room
+            "%(asctime)s | %(levelname)s | %(name)s:%(lineno)d | %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         )
     )

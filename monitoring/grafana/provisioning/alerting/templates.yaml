@@ -19,17 +19,25 @@ templates:
       {{- if eq .CommonLabels.problem "Room audio mix failed" }}
       Retry: POST /api/v2/rooms/id/{{ .CommonLabels.room_id }}/retry-full-audio
       {{- end }}
+      {{- else if eq .CommonLabels.check "log_file" }}Cannot read the log file, error alerts are not working
       {{- else if .CommonLabels.check }}Cannot reach {{ .CommonLabels.check }}
-      {{- else }}{{ or .CommonLabels.module "unknown module" }}: {{ (index .Alerts 0).Values.A }} errors in the last 5 minutes
+      {{- else if gt (len .Alerts.Firing) 10 }}{{ len .Alerts.Firing }} different errors in the last 5 minutes, the first 10:
+      {{- range slice .Alerts.Firing 0 10 }}{{ template "mezon.error" . }}{{ end }}
+      {{- else }}Errors in the last 5 minutes:
+      {{- range .Alerts.Firing }}{{ template "mezon.error" . }}{{ end }}
       {{- end }}
+      {{- end }}
+
+      {{ define "mezon.error" }}
+      {{ or .Labels.module "unknown module" }}{{ if .Labels.line }}:{{ .Labels.line }}{{ end }}{{ if .Labels.room_id }}, room {{ .Labels.room_id }}{{ end }} ({{ .Values.A }}x)
       {{- end }}
 
       {{ define "mezon.resolved" -}}
       {{ if not .CommonLabels.service }}Monitoring works again: {{ range .Alerts }}{{ .Labels.rulename }}. {{ end }}
       {{- else if eq .CommonLabels.check "alive" }}Responding again
       {{- else if eq .CommonLabels.check "restarts" }}No longer restarting repeatedly
+      {{- else if eq .CommonLabels.check "log_file" }}The log file is read again
       {{- else if .CommonLabels.check }}{{ .CommonLabels.check }} is reachable again
-      {{- else }}{{ or .CommonLabels.module "unknown module" }}: no errors in the last 5 minutes
       {{- end }}
       {{- end }}
 

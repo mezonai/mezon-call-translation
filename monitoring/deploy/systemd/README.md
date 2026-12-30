@@ -90,6 +90,15 @@ sleep 15
 curl -i http://127.0.0.1:8002/health    # must say 200
 ```
 
+Alloy runs as its own user, `alloy`, and must be able to read the log file. This must print `OK`:
+
+```bash
+LOG=$(sudo sed -n 's/^ORCHESTRATOR_LOG_FILE=//p' /etc/mezon-monitoring/alloy.env)
+sudo -u alloy ls "$(dirname "$LOG")" > /dev/null && sudo -u alloy head -c 1 "$LOG" > /dev/null && echo OK
+```
+
+If it prints an error instead, see [No permission to read the log](#no-permission-to-read-the-log).
+
 Then start the monitoring:
 
 ```bash
@@ -117,6 +126,19 @@ curl -sG http://127.0.0.1:9090/api/v1/query --data-urlencode 'query={__name__=~"
   | grep -o '"check":"[a-z]*"'
 ```
 
+**Required:** check that the logs arrive. Without them everything looks fine, but no error is ever reported. This asks the orchestrator for an address that does not exist, so that it logs a line, and then looks for that line in Loki. It must print `GET /monitoring-check`:
+
+```bash
+curl -s -o /dev/null http://127.0.0.1:8002/monitoring-check
+sleep 15
+curl -sG http://127.0.0.1:3100/loki/api/v1/query_range --data-urlencode 'query={service="orchestrator"} |= "/monitoring-check"' \
+  | grep -o 'GET /monitoring-check' | head -1
+```
+
+If it prints nothing, look at `journalctl -u alloy -n 50 --no-pager`, and check `ORCHESTRATOR_LOG_FILE` in `/etc/mezon-monitoring/alloy.env`. The line is only written when the orchestrator's `LOG_LEVEL` is `INFO` or `DEBUG`.
+
+Errors that were already in the log file before the first start are not reported.
+
 Grafana only listens on the server itself. Open a tunnel **from your own computer**, keep it running, then go to http://localhost:3300 (user `admin`):
 
 ```bash
@@ -127,6 +149,25 @@ ssh -L 3300:127.0.0.1:3300 <user>@<server>
 - **Alerts**: Alerting, Alert rules, folder Mezon Call.
 
 If the monitoring was off for a long time, one "No data" message followed by RESOLVED can arrive when it starts again. That is normal.
+
+## No permission to read the log
+
+Only needed when the check in step 6 does not print `OK`. Find the folders that are closed to other users, their permissions end in `---`:
+
+```bash
+namei -l "$LOG"
+```
+
+Open them for the user `alloy` only. The `d:` part also covers the new log file that is created every midnight:
+
+```bash
+sudo apt-get install -y acl
+sudo setfacl -m u:alloy:x /path/to/closed/folder    # once for each closed folder above logs/
+sudo setfacl -m u:alloy:rx,d:u:alloy:r "$(dirname "$LOG")"
+sudo setfacl -m u:alloy:r "$LOG"
+```
+
+Then repeat the check in step 6.
 
 ## Daily use
 

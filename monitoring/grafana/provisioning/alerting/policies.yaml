@@ -3,7 +3,7 @@ apiVersion: 1
 policies:
   - orgId: 1
     receiver: mezon
-    group_by: [alertname, service, env, check, module]
+    group_by: [alertname, service, env, check]
     group_wait: 10s
     group_interval: 1m
     repeat_interval: 4h
@@ -11,3 +11,8 @@ policies:
       - receiver: mezon-events
         object_matchers: [[check, "=", recording]]
         group_by: [alertname, service, env, problem, room_id]
+      # By alert name, so that "Monitoring works again" is still sent after a Loki outage
+      - receiver: mezon-events
+        object_matchers: [[alertname, "=", Service logged errors]]
+        group_by: [alertname, service, env, module]
+        repeat_interval: 1h
