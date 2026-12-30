@@ -104,7 +104,6 @@ class RecordingEventService:
                     f"❌ Recording truncated, some audio was not stored: room_id={room_ref_id}, "
                     f"recording_id={payload.recording_id}, participant_identity={payload.participant_identity}, "
                     f"raw_bytes_received={payload.raw_bytes_received}",
-                    extra={"alert_key": f"recording_truncated:{room_ref_id}"},
                 )
             await self.transcription_service.handle_recording_completed(
                 recording_id=payload.recording_id,
@@ -138,7 +137,6 @@ class RecordingEventService:
                 f"❌ Recording failed: room_id={room_ref_id}, recording_id={payload.recording_id}, "
                 f"participant_identity={payload.participant_identity}, "
                 f"raw_bytes_received={payload.raw_bytes_received}",
-                extra={"alert_key": f"recording_failed:{room_ref_id}"},
             )
             await self.track_repo.save_track_metadata(
                 record_id=payload.recording_id,
@@ -189,7 +187,7 @@ class RecordingEventService:
             return RecordingEventResponse(received=True, action="room_audio_mix_ignored")
 
         if payload.status == "failed":
-            # Sent to the notification channel (every ERROR log is). The room
+            # Monitoring sends an alert for every ERROR log. The room
             # has no full-audio file until someone re-runs the job through
             # POST /api/v2/rooms/id/{room_id}/retry-full-audio.
             unreadable = ", ".join(payload.unreadable_tracks or []) or "none reported"
@@ -197,7 +195,6 @@ class RecordingEventService:
                 f"❌ Room audio mix failed: room_id={payload.room_id}, job_id={payload.job_id}, "
                 f"unreadable_tracks={unreadable}. Re-run with POST /api/v2/rooms/id/{payload.room_id}"
                 f"/retry-full-audio (skip_unreadable=true to leave those tracks out)",
-                extra={"alert_key": f"room_audio_mix_failed:{payload.room_id}"},
             )
         elif payload.skipped_tracks:
             logger.warning(

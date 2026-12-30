@@ -1,12 +1,13 @@
 """Log levels along a room's lifecycle.
 
-ERROR is what reaches the notification webhook, so it must mean "this room is
+Every ERROR log sends an alert, so it must mean "this room is
 broken". Anything that will still be retried is a WARNING.
 
 Unit tests: repositories, Redis and the LLM are mocked. The module loggers are
 mocked too, so nothing is written or sent.
 """
 
+import re
 import unittest
 import uuid
 from types import SimpleNamespace
@@ -28,6 +29,10 @@ LLM_UTILS_MODULE = "orchestrator_service.utils.llm_utils"
 
 ROOM_ID = str(uuid.uuid4())
 TRACK_ID = "track-1"
+
+# Same text as in monitoring/grafana/provisioning/alerting/rules.yaml: the alert finds these
+# log lines by their wording and stops working, without any error, when it changes.
+RECORDING_ALERT = r"(Recording failed|Recording truncated|Room audio mix failed)[^:]*: room_id=([\w-]+)"
 
 
 def only_message(log_method: MagicMock) -> str:
@@ -71,7 +76,7 @@ class RecordingEventLogTest(unittest.IsolatedAsyncioTestCase):
         message = only_message(logger.error)
         for part in (ROOM_ID, TRACK_ID, "user-1", "raw_bytes_received=3200"):
             self.assertIn(part, message)
-        self.assertEqual(logger.error.call_args.kwargs["extra"], {"alert_key": f"recording_failed:{ROOM_ID}"})
+        self.assertEqual(re.findall(RECORDING_ALERT, message), [("Recording failed", ROOM_ID)])
 
     async def test_recording_failed_without_any_audio_is_a_warning(self) -> None:
         logger = await self.handle(recording_event("recording.failed", raw_bytes=0))
@@ -82,7 +87,8 @@ class RecordingEventLogTest(unittest.IsolatedAsyncioTestCase):
     async def test_completed_recording_that_lost_audio_is_an_error(self) -> None:
         logger = await self.handle(recording_event("recording.completed", 3200, ("upload_failed",)))
 
-        self.assertIn(ROOM_ID, only_message(logger.error))
+        message = only_message(logger.error)
+        self.assertEqual(re.findall(RECORDING_ALERT, message), [("Recording truncated", ROOM_ID)])
 
     async def test_completed_recording_with_other_annotations_is_not_an_error(self) -> None:
         logger = await self.handle(recording_event("recording.completed", 3200, ("high_drop_rate",)))

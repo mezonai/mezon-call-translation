@@ -9,10 +9,6 @@ For a server that has **no Grafana yet**. Do not copy these files into a Grafana
 
 ## Before you start
 
-- The running orchestrator must have the `/health` endpoints, otherwise "Not responding" fires at once:
-  ```bash
-  curl -i http://127.0.0.1:8002/health    # must say 200
-  ```
 - Ports 3300, 3100, 9090, 9095 and 12345 must be free. This must print nothing:
   ```bash
   ss -ltn | grep -E ':(3300|3100|9090|9095|12345) '
@@ -85,6 +81,16 @@ sudo apt-get clean
 ```
 
 ## 6. Start
+
+This version of the orchestrator has the `/health` endpoints that the monitoring polls, and no longer sends alerts itself. So restart it now, not earlier, to keep the time without alerts short:
+
+```bash
+sudo systemctl restart mezon-orchestrator-service
+sleep 15
+curl -i http://127.0.0.1:8002/health    # must say 200
+```
+
+Then start the monitoring:
 
 ```bash
 sudo systemctl enable prometheus loki alloy grafana-server

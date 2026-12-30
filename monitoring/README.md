@@ -13,6 +13,7 @@ Only the orchestrator is covered so far.
 | Alert | Fires when |
 |---|---|
 | Service logged errors | A module logged ERROR in the last 5 minutes, one alert per module |
+| Recording problem | A recording failed or lost audio, or the room audio mix failed. One alert per room, no RESOLVED message because the recording stays broken |
 | Service not responding | `/health` failed for 2 minutes, or there is no monitoring data at all |
 | Service dependency down | `/health/redis` or `/health/postgres` failed for 2 minutes while the service itself answers |
 | Service keeps restarting | systemd restarted it 3 or more times in 10 minutes after a crash. Servers only |
@@ -42,7 +43,8 @@ Tested with Grafana 12.3.3, Loki 3.5.0, Prometheus 3.5.0 and Alloy 1.8.0, under 
 | `DEPLOY_ENV` | Alloy | `env` label: `local`, `dev`, `prod` |
 | `ALERT_WEBHOOK_URL` | Grafana | Full webhook URL, contains a token |
 
-- Log text is not included in alerts because it can contain meeting content.
+- The orchestrator sends no alerts itself. A server that runs it without this monitoring gets no error messages.
+- Log text is not included in alerts because it can contain meeting content. Read it in Grafana, Explore.
 - `policies.yaml` replaces the organisation's whole notification policy tree. On a Grafana that already has policies, merge it by hand.
 - The Mezon message needs Grafana 12 or later (custom webhook payload).
 - Grafana applies notification changes every 60 seconds. Until then alerts still go to the previous address.

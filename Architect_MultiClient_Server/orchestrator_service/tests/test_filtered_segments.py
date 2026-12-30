@@ -120,7 +120,7 @@ class SaveFilteredSegmentsFailureTest(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertFalse(await PgTranscriptRepository().save_filtered_segments(TRACK_ID, "stt", [SPAM]))
 
-        logger.error.assert_not_called()  # ERROR is sent to the notification webhook
+        logger.error.assert_not_called()  # every ERROR log sends an alert
         self.assertNotIn(SPAM["text"], logger.warning.call_args.args[0])
 
 

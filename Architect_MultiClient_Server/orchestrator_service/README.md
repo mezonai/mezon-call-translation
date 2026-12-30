@@ -118,10 +118,9 @@ All configuration is environment-driven, loaded once into a `Config` singleton a
 | `JWT_EXPIRY_DAYS` / `REFRESH_TOKEN_EXPIRY_DAYS` | no — `1` / `5` | Session / refresh token lifetimes. |
 | `INTERNAL_API_SECRET` | no — `""` | Bearer secret record-service/agents present to call service-to-service endpoints (`auth/transcript_auth.py::verify_api_key`), e.g. `POST /api/v2/recordings/events`. |
 | `MINIO_ENABLED` / `MINIO_ENDPOINT` / `MINIO_ACCESS_KEY` / `MINIO_SECRET` / `MINIO_BUCKET` / `MINIO_REGION` | required if `MINIO_ENABLED=true` (validated at startup) | MinIO/S3 config for recordings storage; validated against record-service's own bucket configuration. |
-| `LOG_LEVEL` | no — `INFO` | Logger level. |
+| `LOG_LEVEL` | no — `INFO` | Logger level. Every ERROR log sends a Mezon alert through [`monitoring/`](../../monitoring/README.md), not from this service. |
 | `GEMINI_API_KEY` / `GEMINI_URL` | no | Gemini LLM credentials (`GEMINI_URL` not in `.env.example`; defaults to the SDK's own default). |
 | `LOCAL_LLM_API_KEY` / `LOCAL_LLM_URL` | no — url defaults to `http://localhost:8080/v1/chat/completions` | OpenAI-compatible local/self-hosted LLM endpoint. |
-| `NOTIFICATION_ENABLED` / `NOTIFICATION_WEBHOOK_ENDPOINT` / `NOTIFICATION_CHANNEL_ID` / `NOTIFICATION_WEBHOOK_TOKEN` | no | Mezon webhook used for operational notifications (`utils/notification_log_handler.py`). |
 | `OUTBOX_CHECK_INTERVAL_SEC` / `OUTBOX_DELAY_BETWEEN_ITEMS_SEC` / `OUTBOX_BATCH_LIMIT` | no — `30`/`30`/`5` | `SummaryOutboxWorker` polling cadence and batch size. |
 | `OUTBOX_RETRY_SUMMARIZATION_TARGET_HOURS` | no — `19,20,21` | Comma-separated hours-of-day the worker prefers for retrying failed summaries. |
 | `SUMMARY_LLM_PROVIDER` / `SUMMARY_LLM_MODEL` / `SUMMARY_LLM_TEMPERATURE` / `SUMMARY_LLM_TOP_P` / `SUMMARY_LLM_TIMEOUT` / `SUMMARY_LANGUAGE` / `SUMMARY_LLM_RETRY_COUNT` | no — see `.env.example` | Primary summary LLM. `SUMMARY_LLM_RETRY_COUNT` is a nominal count; see Known limitations below for what actually happens. |
