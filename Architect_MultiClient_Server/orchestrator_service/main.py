@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 load_dotenv()
 
 from orchestrator_service.api.exception_handlers import register_exception_handlers
+from orchestrator_service.api.health_api import router as health_router
 from orchestrator_service.api.sse.sse_manager import SSEManager
 from orchestrator_service.api.sse_chat_external_api import (
     router as sse_chat_external_router,
@@ -147,6 +148,7 @@ app.add_middleware(
 
 
 # Include routers
+app.include_router(health_router)
 app.include_router(sse_chat_external_router, prefix="/api", tags=["sse chat external"])
 app.include_router(sse_metadata_router, prefix="/api", tags=["sse metadata"])
 # TODO: legacy summary API, mounted with no auth (unlike /api/v2/summary which

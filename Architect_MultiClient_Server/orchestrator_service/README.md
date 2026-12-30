@@ -160,6 +160,8 @@ SSE channels (`api/sse/channels/`, delivered through `SSEManager`, `api/sse/sse_
 - **chat_external** — external chat bridging.
 - **metadata** (`metadata_channel.py`) — room lifecycle notices, including the `room_record_done` and `room_full_audio_done` events described above.
 
+Health endpoints (`api/health_api.py`, no auth, polled by [`monitoring/`](../../monitoring/README.md), left out of the access log): `GET /health` answers as long as the process and its event loop work; `GET /health/redis` and `GET /health/postgres` answer 503 when that dependency fails or takes more than 3 seconds.
+
 `controller/` exists as a package (`__init__.py` only, 1 line) with no implementation yet — not currently used by any route.
 
 ## Testing
