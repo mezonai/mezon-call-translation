@@ -87,3 +87,30 @@ groups:
               expression: A
               conditions:
                 - evaluator: { type: gt, params: [0] }
+
+      # Catches a service that dies and is back before "not responding" fires.
+      # Restarts by hand are not counted. No data where systemd is not used.
+      - uid: service-restart-loop
+        title: Service keeps restarting
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: OK
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: max by (service, env, check) (increase(node_systemd_service_restart_total[10m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                # 3 restarts: increase() extrapolates, so it is not a whole number
+                - evaluator: { type: gt, params: [2.5] }

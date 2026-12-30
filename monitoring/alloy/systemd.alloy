@@ -1,0 +1,54 @@
+// Server only: needs systemd and the journal. Loaded together with config.alloy from the same directory.
+
+// The orchestrator logs to its own file. The journal only has what it prints before logging starts,
+// such as the traceback of a failed start. No level label, so these lines never trigger an alert.
+loki.source.journal "orchestrator" {
+  matches = "_SYSTEMD_UNIT=mezon-orchestrator-service.service"
+  labels  = {
+    service = "orchestrator",
+    env     = sys.env("DEPLOY_ENV"),
+    source  = "journal",
+  }
+  forward_to = [loki.write.default.receiver]
+}
+
+prometheus.exporter.unix "systemd" {
+  set_collectors = ["systemd"]
+
+  systemd {
+    enable_restarts = true
+    unit_include    = "mezon-orchestrator-service\\.service"
+  }
+}
+
+prometheus.scrape "systemd" {
+  targets         = prometheus.exporter.unix.systemd.targets
+  scrape_interval = "30s"
+  forward_to      = [prometheus.relabel.systemd.receiver]
+}
+
+prometheus.relabel "systemd" {
+  rule {
+    source_labels = ["__name__"]
+    regex         = "node_systemd_service_restart_total"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["name"]
+    regex         = "mezon-(.+)-service\\.service"
+    target_label  = "service"
+  }
+
+  rule {
+    target_label = "env"
+    replacement  = sys.env("DEPLOY_ENV")
+  }
+
+  rule {
+    target_label = "check"
+    replacement  = "restarts"
+  }
+
+  forward_to = [prometheus.remote_write.default.receiver]
+}

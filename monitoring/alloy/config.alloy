@@ -3,7 +3,7 @@
 
 local.file_match "orchestrator" {
   path_targets = [{
-    __path__ = "/logs/mezon-orchestrator-service.log",
+    __path__ = sys.env("ORCHESTRATOR_LOG_FILE"),
     service  = "orchestrator",
     env      = sys.env("DEPLOY_ENV"),
   }]

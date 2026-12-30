@@ -14,6 +14,7 @@ templates:
       {{ define "mezon.firing" -}}
       {{ if not .CommonLabels.service }}No data or query failed ({{ .CommonLabels.alertname }}), alerts may be missing: {{ range .Alerts }}{{ .Labels.rulename }}. {{ end }}
       {{- else if eq .CommonLabels.check "alive" }}Not responding for 2 minutes
+      {{- else if eq .CommonLabels.check "restarts" }}Crashed and restarted 3 or more times in 10 minutes
       {{- else if .CommonLabels.check }}Cannot reach {{ .CommonLabels.check }}
       {{- else }}{{ or .CommonLabels.module "unknown module" }}: {{ (index .Alerts 0).Values.A }} errors in the last 5 minutes
       {{- end }}
@@ -22,6 +23,7 @@ templates:
       {{ define "mezon.resolved" -}}
       {{ if not .CommonLabels.service }}Monitoring works again: {{ range .Alerts }}{{ .Labels.rulename }}. {{ end }}
       {{- else if eq .CommonLabels.check "alive" }}Responding again
+      {{- else if eq .CommonLabels.check "restarts" }}No longer restarting repeatedly
       {{- else if .CommonLabels.check }}{{ .CommonLabels.check }} is reachable again
       {{- else }}{{ or .CommonLabels.module "unknown module" }}: no errors in the last 5 minutes
       {{- end }}
