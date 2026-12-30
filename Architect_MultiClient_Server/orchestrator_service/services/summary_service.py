@@ -73,6 +73,47 @@ logger = get_logger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 
+# TODO: Use `Any` type because segments/turns are loosely typed dicts (also stored as JSONB)
+def build_transcript_turns(all_segments: list[dict[str, Any]]) -> list[dict[str, Any]]:  # type: ignore[explicit-any]
+    """Group time-sorted segments into transcript turns: consecutive segments of the same
+    participant with a gap <= 3 s become one turn.
+
+    start_ns/end_ns are absolute epoch nanoseconds, as strings: they exceed 2^53, so JSON
+    numbers would lose precision in JS. Position of the turn in the room's full-audio.ogg =
+    start_ns - rooms.full_audio_info.start_ns. end_ns keeps the latest end seen: segments are
+    sorted by start, so with two overlapping tracks of the same participant a later segment
+    can end earlier than the turn already does.
+    """
+    turns: list[dict[str, Any]] = []  # type: ignore[explicit-any]
+    last_end_time = 0.0
+
+    for seg in all_segments:
+        current_start_time = seg["timestamp"] / 1_000_000_000
+        current_end_time = seg["end_timestamp"] / 1_000_000_000
+        participant_id = seg["participant_id"]
+        text = seg["text"]
+
+        if (
+            turns
+            and turns[-1]["participant_id"] == participant_id
+            and (current_start_time - last_end_time) <= 3.0
+        ):
+            turns[-1]["content"] += f" {text}"
+            turns[-1]["end_ns"] = str(max(int(turns[-1]["end_ns"]), seg["end_timestamp"]))
+        else:
+            dt = datetime.fromtimestamp(current_start_time)
+            turns.append({
+                "timestamp": dt.strftime("%H:%M:%S"),
+                "participant_id": participant_id,
+                "content": text,
+                "start_ns": str(seg["timestamp"]),
+                "end_ns": str(seg["end_timestamp"]),
+            })
+
+        last_end_time = current_end_time
+    return turns
+
+
 def _full_audio_info_of(room: Room | None) -> FullAudioInfo | None:
     """rooms.full_audio_info as the response model, or None if no mix was ever started."""
     if room is None or room.full_audio_info is None:
@@ -342,30 +383,7 @@ class SummaryService:
         )
         id_to_username, username_to_id = build_username_maps(list(unique_participants), room_participants)
 
-        turns = []
-        last_end_time = 0.0
-
-        for seg in all_segments:
-            current_start_time = seg["timestamp"] / 1_000_000_000
-            current_end_time = seg["end_timestamp"] / 1_000_000_000
-            participant_id = seg["participant_id"]
-            text = seg["text"]
-
-            if (
-                turns
-                and turns[-1]["participant_id"] == participant_id
-                and (current_start_time - last_end_time) <= 3.0
-            ):
-                turns[-1]["content"] += f" {text}"
-            else:
-                dt = datetime.fromtimestamp(current_start_time)
-                turns.append({
-                    "timestamp": dt.strftime("%H:%M:%S"),
-                    "participant_id": participant_id,
-                    "content": text,
-                })
-
-            last_end_time = current_end_time
+        turns = build_transcript_turns(all_segments)
         for p in room_participants:
             user_id = p.get("participant_identity")
             if user_id:

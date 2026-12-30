@@ -74,9 +74,14 @@ def parse_participant_identity(participant_identity: str) -> str:
         logger.debug("Not JSON format, keeping original participant_identity")
         return participant_identity
 
+_LLM_HIDDEN_MESSAGE_FIELDS = ("start_ns", "end_ns")  # audio-sync timing, meaningless to the LLM
+
+
 def mask_messages(messages: list[dict[str, Any]], id_to_username: dict[str, str]) -> list[dict[str, Any]]: # type: ignore[explicit-any]
     masked = copy.deepcopy(messages)
     for msg in masked:
+        for field in _LLM_HIDDEN_MESSAGE_FIELDS:
+            msg.pop(field, None)
         p_id = str(msg.get("participant_id"))
         if p_id in id_to_username:
             msg["participant_id"] = id_to_username[p_id]
