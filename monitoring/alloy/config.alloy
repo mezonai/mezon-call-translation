@@ -1,0 +1,127 @@
+// Reads service log files into Loki, and polls health endpoints into Prometheus.
+// Keep labels to service, env and level: ids such as room_id create one stream each and slow Loki down.
+
+local.file_match "orchestrator" {
+  path_targets = [{
+    __path__ = sys.env("ORCHESTRATOR_LOG_FILE"),
+    service  = "orchestrator",
+    env      = sys.env("DEPLOY_ENV"),
+  }]
+}
+
+loki.source.file "app" {
+  targets    = local.file_match.orchestrator.targets
+  forward_to = [loki.process.app.receiver]
+
+  // First start only: errors that are already in the file are old, do not alert on them.
+  // After a restart Alloy continues where it stopped.
+  tail_from_end = true
+}
+
+loki.process "app" {
+  // A new entry starts with a timestamp; other lines (tracebacks) belong to the entry above.
+  stage.multiline {
+    firstline     = "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} \\|"
+    max_wait_time = "3s"
+  }
+
+  stage.regex {
+    expression = "^\\S+ \\S+ \\| (?P<level>[A-Z]+) \\|"
+  }
+
+  stage.labels {
+    values = { level = "" }
+  }
+
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = sys.env("LOKI_URL") + "/loki/api/v1/push"
+  }
+}
+
+// probe_success is 1 when the endpoint answers 2xx within 5 seconds, otherwise 0.
+prometheus.exporter.blackbox "health" {
+  config = "{ modules: { http_2xx: { prober: http, timeout: 5s, http: { preferred_ip_protocol: ip4 } } } }"
+
+  target {
+    name    = "orchestrator_alive"
+    address = sys.env("ORCHESTRATOR_URL") + "/health"
+    module  = "http_2xx"
+    labels  = { service = "orchestrator", env = sys.env("DEPLOY_ENV"), check = "alive" }
+  }
+
+  target {
+    name    = "orchestrator_redis"
+    address = sys.env("ORCHESTRATOR_URL") + "/health/redis"
+    module  = "http_2xx"
+    labels  = { service = "orchestrator", env = sys.env("DEPLOY_ENV"), check = "redis" }
+  }
+
+  target {
+    name    = "orchestrator_postgres"
+    address = sys.env("ORCHESTRATOR_URL") + "/health/postgres"
+    module  = "http_2xx"
+    labels  = { service = "orchestrator", env = sys.env("DEPLOY_ENV"), check = "postgres" }
+  }
+}
+
+prometheus.scrape "health" {
+  targets         = prometheus.exporter.blackbox.health.targets
+  scrape_interval = "30s"
+  forward_to      = [prometheus.relabel.health.receiver]
+}
+
+// The exporter returns about 20 metrics per probe, the alerts only need this one.
+prometheus.relabel "health" {
+  rule {
+    source_labels = ["__name__"]
+    regex         = "probe_success"
+    action        = "keep"
+  }
+
+  forward_to = [prometheus.remote_write.default.receiver]
+}
+
+// Alloy keeps running when it cannot read a log file. This is the only sign of it:
+// loki_source_file_files_active_total is then 0.
+prometheus.exporter.self "alloy" { }
+
+prometheus.scrape "log_file" {
+  targets         = prometheus.exporter.self.alloy.targets
+  scrape_interval = "30s"
+  forward_to      = [prometheus.relabel.log_file.receiver]
+}
+
+prometheus.relabel "log_file" {
+  rule {
+    source_labels = ["__name__"]
+    regex         = "loki_source_file_files_active_total"
+    action        = "keep"
+  }
+
+  rule {
+    target_label = "service"
+    replacement  = "orchestrator"
+  }
+
+  rule {
+    target_label = "env"
+    replacement  = sys.env("DEPLOY_ENV")
+  }
+
+  rule {
+    target_label = "check"
+    replacement  = "log_file"
+  }
+
+  forward_to = [prometheus.remote_write.default.receiver]
+}
+
+prometheus.remote_write "default" {
+  endpoint {
+    url = sys.env("PROMETHEUS_URL") + "/api/v1/write"
+  }
+}

@@ -7,6 +7,7 @@
 """
 
 import os
+import re
 import unittest
 import uuid
 from datetime import UTC, datetime
@@ -24,6 +25,7 @@ from orchestrator_service.services.postgresql.models import Base, Room, Track
 from orchestrator_service.services.postgresql.pg_transcript_repository import PgTranscriptRepository
 from orchestrator_service.services.room_audio_mix_service import MixRetryConflictError, RoomAudioMixService
 from orchestrator_service.tests.test_room_audio_mix import ROOM, T0, failed_track, new_track
+from orchestrator_service.tests.test_room_error_logs import RECORDING_ALERT
 
 
 def room(full_audio_status: str | None, *, recordings_done: bool = True) -> Room:
@@ -139,7 +141,7 @@ class MixEventTest(unittest.IsolatedAsyncioTestCase):
         record = logs.records[-1]
         self.assertIn("unreadable_tracks=b, c", record.getMessage())
         self.assertIn(f"/rooms/id/{ROOM}/retry-full-audio", record.getMessage())
-        self.assertEqual(record.alert_key, f"room_audio_mix_failed:{ROOM}")  # type: ignore[attr-defined]
+        self.assertEqual(re.findall(RECORDING_ALERT, record.getMessage()), [("Room audio mix failed", ROOM)])
         self.assertEqual(self.repo.apply_room_audio_mix_event.call_args.kwargs["unreadable_tracks"], ["b", "c"])
 
     async def test_partial_with_skipped_tracks_is_stored_and_logged_without_alert(self) -> None:

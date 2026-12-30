@@ -4,7 +4,6 @@ import re
 from logging.handlers import TimedRotatingFileHandler
 
 from orchestrator_service.config.application_config import get_config
-from orchestrator_service.utils.notification_log_handler import NotificationHandler
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # project root
 LOG_DIR = os.path.join(BASE_DIR, "logs")
@@ -75,7 +74,8 @@ def _create_shared_file_handler() -> TimedRotatingFileHandler:
     handler = _create_file_handler(service_log_path)
     handler.setFormatter(
         logging.Formatter(
-            "%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+            # monitoring/ reads this format: alerts show the module, the line and the room
+            "%(asctime)s | %(levelname)s | %(name)s:%(lineno)d | %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         )
     )
@@ -98,13 +98,6 @@ def setup_logger(name: str) -> logging.Logger:
         logger.handlers.clear()
 
         logger.propagate = False
-
-        # Notification handler
-        notification_handler = NotificationHandler()
-        notification_handler.setLevel(logging.ERROR)
-        # Level, module and time go in the notification's header line, see NotificationHandler.emit
-        notification_handler.setFormatter(logging.Formatter("%(message)s"))
-        logger.addHandler(notification_handler)
 
         # Shared file handler — all loggers write to the same service log file
         logger.addHandler(_shared_file_handler)
@@ -138,11 +131,24 @@ class UvicornErrorFilter(logging.Filter):
         return True
 
 
+class HealthAccessFilter(logging.Filter):
+    """Drop access logs of /health*, which monitoring polls all day."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # uvicorn.access args: (client, method, path with query, http version, status)
+        if not isinstance(record.args, tuple) or len(record.args) < 3:
+            return True
+        path = str(record.args[2]).split("?", 1)[0]
+        return path != "/health" and not path.startswith("/health/")
+
+
 # Redirect uvicorn loggers to service log file
 for _uv_name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
     _logger = setup_logger(_uv_name)
     if _uv_name == "uvicorn.error":
         _logger.addFilter(UvicornErrorFilter())
+    elif _uv_name == "uvicorn.access":
+        _logger.addFilter(HealthAccessFilter())
 
 
 def get_logger(name: str) -> logging.Logger:

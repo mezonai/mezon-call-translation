@@ -1,0 +1,25 @@
+apiVersion: 1
+contactPoints:
+  - orgId: 1
+    name: mezon
+    receivers:
+      - uid: mezon-webhook
+        type: webhook
+        settings:
+          url: $ALERT_WEBHOOK_URL
+          httpMethod: POST
+          payload:
+            template: '{{ template "mezon.payload" . }}'
+
+  # Logged errors: the alert closes after 5 minutes although nobody repaired anything, so no RESOLVED message
+  - orgId: 1
+    name: mezon-events
+    receivers:
+      - uid: mezon-webhook-events
+        type: webhook
+        disableResolveMessage: true
+        settings:
+          url: $ALERT_WEBHOOK_URL
+          httpMethod: POST
+          payload:
+            template: '{{ template "mezon.payload" . }}'

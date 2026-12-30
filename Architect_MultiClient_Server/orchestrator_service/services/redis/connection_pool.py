@@ -119,7 +119,8 @@ class RedisConnectionManager:
             await client.close()
             return True
         except Exception as e:
-            logger.error(f"Health check failed: {e}")
+            # Polled by monitoring, which raises the alert itself
+            logger.warning(f"Health check failed: {e}")
             return False
 
 

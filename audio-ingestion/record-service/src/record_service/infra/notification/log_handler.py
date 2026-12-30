@@ -1,9 +1,5 @@
 """Sends ERROR logs to a Mezon channel webhook.
 
-Same env vars, cooldown rule and message format as orchestrator_service's
-utils/notification_log_handler.py. The two services deploy separately and share
-no package, so keep them in step.
-
 A log call can pass extra={"alert_key": ...} to say which records count as the
 same alert; without it the full message is the key.
 """

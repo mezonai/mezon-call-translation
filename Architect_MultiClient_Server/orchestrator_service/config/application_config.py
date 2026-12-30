@@ -236,31 +236,6 @@ class RedisConfig:
 
 
 # ============================================================================
-# Notification Configuration (Mezon Webhook)
-# ============================================================================
-
-
-@dataclass
-class NotificationConfig:
-    """Configuration for sending notifications via Mezon webhooks"""
-
-    enabled: bool = True
-    webhook_endpoint: str = "https://webhook.mezon.ai/webhooks"
-    channel_id: str = ""  # Target Mezon channel ID
-    webhook_token: str = ""  # Webhook authentication token
-
-    @classmethod
-    def from_env(cls) -> "NotificationConfig":
-        """Create Notification config from environment variables"""
-        return cls(
-            enabled=os.getenv("NOTIFICATION_ENABLED", "true").lower() == "true",
-            webhook_endpoint=os.getenv("NOTIFICATION_WEBHOOK_ENDPOINT", "https://your_web_hook/webhooks"),
-            channel_id=os.getenv("NOTIFICATION_CHANNEL_ID", ""),
-            webhook_token=os.getenv("NOTIFICATION_WEBHOOK_TOKEN", ""),
-        )
-
-
-# ============================================================================
 # OAuth2 Configuration
 # ============================================================================
 
@@ -500,7 +475,6 @@ class Config:
             default_url="https://llm.mrdnd.dev/v1/chat/completions",
         )
         self.redis = RedisConfig.from_env()
-        self.notification = NotificationConfig.from_env()
         self.oauth2 = OAuth2Config.from_env()
         self.summary = SummaryConfig.from_env()
         self.summary_dm = SummaryDMConfig.from_env()

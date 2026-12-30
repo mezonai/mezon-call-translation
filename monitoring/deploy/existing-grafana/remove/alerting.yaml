@@ -1,0 +1,15 @@
+# Deletes everything that mezon-*.yaml created. Deleting those files alone leaves it in Grafana.
+apiVersion: 1
+deleteRules:
+  - { orgId: 1, uid: service-error-logs }
+  - { orgId: 1, uid: service-recording-errors }
+  - { orgId: 1, uid: loki-not-answering }
+  - { orgId: 1, uid: service-not-responding }
+  - { orgId: 1, uid: service-dependency-down }
+  - { orgId: 1, uid: service-log-unreadable }
+  - { orgId: 1, uid: service-restart-loop }
+deleteContactPoints:
+  - { orgId: 1, uid: mezon-webhook }
+  - { orgId: 1, uid: mezon-webhook-events }
+deleteTemplates:
+  - { orgId: 1, name: mezon }

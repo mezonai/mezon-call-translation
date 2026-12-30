@@ -1,0 +1,3 @@
+apiVersion: 1
+deleteDatasources:
+  - { orgId: 1, name: Loki }
